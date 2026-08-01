@@ -4,48 +4,63 @@ import { useAuth } from '../store/auth'
 import { CommandPalette } from '../pages/Wave4Pages'
 import './AppLayout.css'
 
-type NavItem = { to: string; label: string; end?: boolean; perm?: string | string[] }
+type NavItem = { to: string; label: string; end?: boolean; perm?: string | string[]; roles?: string[] }
 
-const navGroups: { title: string; items: NavItem[] }[] = [
+/** Wave 18: role-focused nav — full list still available via Ctrl+K / «Усі модулі». */
+const navGroups: { title: string; items: NavItem[]; roles?: string[] }[] = [
+  {
+    title: 'Каса',
+    roles: ['cashier'],
+    items: [
+      { to: '/pos', label: 'Каса (POS)', perm: 'pos.use' },
+      { to: '/returns', label: 'Повернення', perm: 'pos.use' },
+      { to: '/products', label: 'Товари (пошук)', perm: 'products.view' },
+    ],
+  },
   {
     title: 'Основне',
+    roles: ['owner', 'admin', 'merchandiser', 'viewer'],
     items: [
-      { to: '/', label: 'Огляд', end: true },
+      { to: '/', label: 'Огляд', end: true, roles: ['owner', 'admin', 'merchandiser', 'viewer'] },
       { to: '/pos', label: 'Каса (POS)', perm: 'pos.use' },
       { to: '/products', label: 'Товари', perm: 'products.view' },
       { to: '/documents', label: 'Документи', perm: 'documents.view' },
       { to: '/warehouse', label: 'Склад', perm: 'warehouse.view' },
-      { to: '/reports', label: 'Звіти', perm: 'reports.view' },
-      { to: '/reports-ext', label: 'Звіти+', perm: 'reports.view' },
-      { to: '/finance', label: 'Фінанси', perm: 'finance.view' },
+      { to: '/reports', label: 'Звіти', perm: 'reports.view', roles: ['owner', 'admin', 'viewer'] },
+      { to: '/reports-ext', label: 'Звіти+', perm: 'reports.view', roles: ['owner', 'admin'] },
+      { to: '/finance', label: 'Фінанси', perm: 'finance.view', roles: ['owner', 'admin'] },
     ],
   },
   {
     title: 'Операції',
+    roles: ['owner', 'admin', 'merchandiser'],
     items: [
       { to: '/receipts', label: 'Прихід', perm: 'documents.post' },
       { to: '/transfers', label: 'Переміщення', perm: 'documents.post' },
-      { to: '/store-orders', label: 'Замовлення точки', perm: 'documents.post' },
+      { to: '/store-orders', label: 'Замовлення точки', perm: 'documents.post', roles: ['owner', 'admin'] },
       { to: '/supplier-orders', label: 'Зам. постачальнику', perm: 'documents.post' },
-      { to: '/invoices', label: 'Рахунки', perm: 'documents.post' },
-      { to: '/assembly', label: 'Комплектація', perm: 'documents.post' },
-      { to: '/returns', label: 'Повернення', perm: 'pos.use' },
+      { to: '/invoices', label: 'Рахунки', perm: 'documents.post', roles: ['owner', 'admin'] },
+      { to: '/assembly', label: 'Комплектація', perm: 'documents.post', roles: ['owner', 'admin', 'merchandiser'] },
+      { to: '/returns', label: 'Повернення', perm: 'pos.use', roles: ['owner', 'admin'] },
       { to: '/writeoffs', label: 'Списання', perm: 'documents.post' },
       { to: '/inventory', label: 'Інвентаризація', perm: 'documents.post' },
       { to: '/revaluation', label: 'Переоцінка', perm: 'documents.post' },
+      { to: '/mobile/inventory', label: 'Моб. інвент.', perm: 'documents.post' },
     ],
   },
   {
     title: 'Мережа / CRM',
+    roles: ['owner', 'admin', 'merchandiser'],
     items: [
       { to: '/network', label: 'Мережа', perm: 'network.manage' },
       { to: '/partners', label: 'Партнери', perm: 'partners.view' },
-      { to: '/crm', label: 'CRM', perm: 'partners.view' },
-      { to: '/marketing', label: 'Маркетинг', perm: 'partners.edit' },
+      { to: '/crm', label: 'CRM', perm: 'partners.view', roles: ['owner', 'admin'] },
+      { to: '/marketing', label: 'Маркетинг', perm: 'partners.edit', roles: ['owner', 'admin'] },
     ],
   },
   {
     title: 'Розширення',
+    roles: ['owner', 'admin'],
     items: [
       { to: '/locations', label: 'Місця', perm: 'warehouse.view' },
       { to: '/serials', label: 'Серійники', perm: 'products.edit' },
@@ -58,17 +73,17 @@ const navGroups: { title: string; items: NavItem[] }[] = [
       { to: '/payroll', label: 'Зарплата', perm: 'payroll.manage' },
       { to: '/stock-limits', label: 'Мін. залишки', perm: 'warehouse.view' },
       { to: '/tax', label: 'Податкові', perm: 'finance.edit' },
-      { to: '/mobile/inventory', label: 'Моб. інвент.', perm: 'documents.post' },
     ],
   },
   {
     title: 'Система',
+    roles: ['owner', 'admin'],
     items: [
       { to: '/periods', label: 'Періоди', perm: 'settings.manage' },
       { to: '/templates', label: 'Шаблони', perm: 'settings.manage' },
       { to: '/company', label: 'Компанія', perm: 'settings.manage' },
       { to: '/settings', label: 'Налаштування', perm: 'settings.manage' },
-      { to: '/admin', label: 'Адмін 10–12', perm: 'settings.manage' },
+      { to: '/admin', label: 'Система / Діагностика', perm: 'settings.manage' },
     ],
   },
 ]
@@ -82,6 +97,16 @@ function canAccess(perms: string[] | undefined, need?: string | string[]) {
 
 type NotifItem = { id: string; kind: string; title: string; body: string; link?: string; isRead: boolean; createdAt: string }
 
+function roleAllowed(roleCode: string | undefined, roles?: string[]) {
+  if (!roles || roles.length === 0) return true
+  if (!roleCode) return true
+  // owners see everything tagged for owner/admin
+  if (roleCode === 'owner' || roleCode === 'admin') {
+    return roles.includes(roleCode) || roles.includes('owner') || roles.includes('admin')
+  }
+  return roles.includes(roleCode)
+}
+
 export function AppLayout() {
   const { user, logout } = useAuth()
   const navigate = useNavigate()
@@ -91,16 +116,31 @@ export function AppLayout() {
   const [unread, setUnread] = useState(0)
   const [latest, setLatest] = useState<NotifItem[]>([])
   const [toast, setToast] = useState<string | null>(null)
+  const [showAllModules, setShowAllModules] = useState(
+    () => localStorage.getItem('sft_nav_all') === '1',
+  )
 
   const filtered = useMemo(() => {
     const perms = user?.permissions
+    const role = user?.roleCode
+    const useRoleFilter = !showAllModules
     return navGroups
+      .filter((g) => {
+        // cashier-only group never shown to other roles (even in «Усі модулі»)
+        if (g.roles?.length === 1 && g.roles[0] === 'cashier' && role !== 'cashier') return false
+        if (!useRoleFilter) return true
+        return roleAllowed(role, g.roles)
+      })
       .map((g) => ({
         ...g,
-        items: g.items.filter((i) => canAccess(perms, i.perm)),
+        items: g.items.filter(
+          (i) =>
+            canAccess(perms, i.perm) &&
+            (!useRoleFilter || roleAllowed(role, i.roles ?? g.roles)),
+        ),
       }))
       .filter((g) => g.items.length > 0)
-  }, [user?.permissions])
+  }, [user?.permissions, user?.roleCode, showAllModules])
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -216,7 +256,7 @@ export function AppLayout() {
           <div className="brand-mark">ТС</div>
           <div>
             <div className="brand-name">Торг Софт</div>
-            <div className="brand-sub">SoftForTorg · v2.4</div>
+            <div className="brand-sub">SoftForTorg · v2.7</div>
           </div>
         </div>
         <button
@@ -227,6 +267,22 @@ export function AppLayout() {
         >
           Пошук Ctrl+K
         </button>
+        {user?.roleCode !== 'cashier' && (
+          <button
+            className="btn btn-ghost"
+            type="button"
+            style={{ margin: '0 0.5rem 0.5rem', width: 'calc(100% - 1rem)', fontSize: '0.85rem' }}
+            onClick={() => {
+              setShowAllModules((v) => {
+                const next = !v
+                localStorage.setItem('sft_nav_all', next ? '1' : '0')
+                return next
+              })
+            }}
+          >
+            {showAllModules ? 'Стисле меню' : 'Усі модулі'}
+          </button>
+        )}
         <nav className="nav">
           {filtered.map((g) => (
             <div key={g.title} className="nav-group">

@@ -1,5 +1,6 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { api, downloadAuthed, type Product } from '../api/client'
+import { DataTable, type DataColumn } from '../components/DataTable'
 
 type ProductType = { id: string; name: string }
 
@@ -128,6 +129,67 @@ export function ProductsPage() {
       setError(e instanceof Error ? e.message : 'Помилка переоцінки')
     }
   }
+
+  const productColumns = useMemo<DataColumn<Product>[]>(
+    () => [
+      {
+        id: 'sel',
+        label: '✓',
+        sortable: false,
+        width: 40,
+        render: (p) => (
+          <input type="checkbox" checked={selected.has(p.id)} onChange={() => toggle(p.id)} />
+        ),
+      },
+      {
+        id: 'name',
+        label: 'Назва',
+        sortValue: (p) => p.name,
+        render: (p) => p.name,
+      },
+      {
+        id: 'article',
+        label: 'Артикул',
+        sortValue: (p) => p.article || '',
+        render: (p) => <span className="muted">{p.article || '—'}</span>,
+      },
+      {
+        id: 'barcode',
+        label: 'Штрихкод',
+        sortValue: (p) => p.barcode || '',
+        render: (p) => <code>{p.barcode || '—'}</code>,
+      },
+      {
+        id: 'purchase',
+        label: 'Закуп',
+        align: 'right',
+        sortValue: (p) => p.purchasePrice,
+        render: (p) => p.purchasePrice.toFixed(2),
+      },
+      {
+        id: 'retail',
+        label: 'Роздріб',
+        align: 'right',
+        sortValue: (p) => p.retailPrice,
+        render: (p) => <strong>{p.retailPrice.toFixed(2)}</strong>,
+      },
+      {
+        id: 'type',
+        label: 'Вид',
+        defaultVisible: true,
+        sortValue: (p) => p.productTypeName || '',
+        render: (p) => <span className="muted">{p.productTypeName || '—'}</span>,
+      },
+      {
+        id: 'unit',
+        label: 'Од.',
+        defaultVisible: false,
+        sortValue: (p) => p.unit || '',
+        render: (p) => p.unit || '—',
+      },
+    ],
+    [selected],
+  )
 
   return (
     <div>
@@ -273,41 +335,17 @@ export function ProductsPage() {
         </form>
       )}
 
-      <div className="card" style={{ padding: 0, overflow: 'auto' }}>
-        <table>
-          <thead>
-            <tr>
-              <th></th>
-              <th>Назва</th>
-              <th>Артикул</th>
-              <th>Штрихкод</th>
-              <th>Закуп</th>
-              <th>Роздріб</th>
-              <th>Вид</th>
-            </tr>
-          </thead>
-          <tbody>
-            {items.map((p) => (
-              <tr key={p.id}>
-                <td>
-                  <input type="checkbox" checked={selected.has(p.id)} onChange={() => toggle(p.id)} />
-                </td>
-                <td>{p.name}</td>
-                <td className="muted">{p.article || '—'}</td>
-                <td>
-                  <code>{p.barcode || '—'}</code>
-                </td>
-                <td>{p.purchasePrice.toFixed(2)}</td>
-                <td>
-                  <strong>{p.retailPrice.toFixed(2)}</strong>
-                </td>
-                <td className="muted">{p.productTypeName || '—'}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        {items.length === 0 && <div className="empty">Нічого не знайдено</div>}
-      </div>
+      <DataTable
+        rows={items}
+        rowKey={(p) => p.id}
+        storageKey="products"
+        emptyText="Нічого не знайдено — додайте товар або змініть пошук"
+        maxHeight="min(60vh, 560px)"
+        onExportCsv={() =>
+          void downloadAuthed(`/api/products/export.csv?q=${encodeURIComponent(q)}`, 'products.csv')
+        }
+        columns={productColumns}
+      />
     </div>
   )
 }

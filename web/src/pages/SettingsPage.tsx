@@ -495,6 +495,17 @@ export function SettingsPage() {
             />
             Live mode (signin + sell HTTP)
           </label>
+          <label style={{ display: 'flex', gap: 8, marginTop: 8, alignItems: 'center' }}>
+            <input
+              type="checkbox"
+              checked={prro.blockSaleOnFiscalFail !== false}
+              onChange={(e) => setPrro({ ...prro, blockSaleOnFiscalFail: e.target.checked })}
+            />
+            Блокувати продаж при помилці фіскалу (Live) — хвиля 19
+          </label>
+          <p className="muted" style={{ fontSize: '0.85rem', marginTop: 4 }}>
+            У Live mode при fail Checkbox продаж відкочується (залишок не змінюється). Для пілоту залиште увімкненим.
+          </p>
           <div className="toolbar" style={{ marginTop: 12 }}>
             <button
               className="btn btn-primary"
@@ -512,7 +523,13 @@ export function SettingsPage() {
               onClick={async () => {
                 try {
                   const r = await api<any>('/api/prro/checkbox/signin', { method: 'POST' })
-                  setMsg(r.ok ? 'Checkbox sign-in OK' : `Sign-in: ${r.error || 'fail'}`)
+                  setMsg(
+                    r.ok
+                      ? 'Checkbox: вхід касира успішний (токен отримано).'
+                      : r.error || 'Checkbox: не вдалося увійти. Перевірте login/PIN і license key.',
+                  )
+                  if (!r.ok) setErr(r.error || 'Sign-in fail')
+                  else setErr('')
                 } catch (e) {
                   setErr(e instanceof Error ? e.message : 'Sign-in error')
                 }
@@ -526,7 +543,16 @@ export function SettingsPage() {
               onClick={async () => {
                 try {
                   const r = await api<any>('/api/prro/checkbox/ping', { method: 'POST' })
-                  setMsg(JSON.stringify(r))
+                  if (r.mode === 'simulate') {
+                    setMsg(r.message || 'Mock: LiveMode вимкнено')
+                    setErr('')
+                  } else if (r.ok) {
+                    setMsg('Checkbox ping OK — зв’язок і sign-in працюють.')
+                    setErr('')
+                  } else {
+                    setMsg('')
+                    setErr(r.error || r.message || JSON.stringify(r))
+                  }
                 } catch (e) {
                   setErr(e instanceof Error ? e.message : 'Ping error')
                 }
@@ -540,7 +566,13 @@ export function SettingsPage() {
               onClick={async () => {
                 try {
                   const r = await api<any>('/api/prro/checkbox/shift')
-                  setMsg(`Зміна: ${r.status}${r.error ? ' · ' + r.error : ''}`)
+                  setMsg(
+                    r.mode === 'simulate'
+                      ? 'Mock: статус фіскальної зміни N/A (увімкніть Live mode)'
+                      : `Checkbox зміна: ${r.status || '—'}${r.error ? ' · ' + r.error : ''}`,
+                  )
+                  if (r.error) setErr(r.error)
+                  else setErr('')
                 } catch (e) {
                   setErr(e instanceof Error ? e.message : 'Shift status error')
                 }
@@ -553,8 +585,9 @@ export function SettingsPage() {
               type="button"
               onClick={async () => {
                 try {
-                  await api('/api/prro/checkbox/shift/open', { method: 'POST' })
-                  setMsg('Зміну Checkbox відкрито (або вже відкрита)')
+                  const r = await api<any>('/api/prro/checkbox/shift/open', { method: 'POST' })
+                  setMsg(r.message || 'Зміну Checkbox відкрито (або вже відкрита)')
+                  setErr('')
                 } catch (e) {
                   setErr(e instanceof Error ? e.message : 'Open shift error')
                 }
@@ -567,8 +600,9 @@ export function SettingsPage() {
               type="button"
               onClick={async () => {
                 try {
-                  await api('/api/prro/checkbox/shift/close', { method: 'POST' })
-                  setMsg('Зміну Checkbox закрито')
+                  const r = await api<any>('/api/prro/checkbox/shift/close', { method: 'POST' })
+                  setMsg(r.message || 'Зміну Checkbox закрито')
+                  setErr('')
                 } catch (e) {
                   setErr(e instanceof Error ? e.message : 'Close shift error')
                 }

@@ -1,0 +1,50 @@
+.dt {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.dt-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.dt-cols {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem 1rem;
+  padding: 0.65rem 1rem;
+  margin-bottom: 0.25rem;
+}
+
+.dt-col-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+.dt-scroll {
+  overflow: auto;
+}
+
+.dt-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.dt-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-elevated);
+  box-shadow: 0 1px 0 var(--border);
+  user-select: none;
+}
+
+.dt-table tbody tr:hover td {
+  background: var(--bg-hover);
+}

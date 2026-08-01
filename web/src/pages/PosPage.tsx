@@ -23,6 +23,57 @@ type CartLine = {
 
 type HeldCheck = { id: string; lines: CartLine[]; partner?: Partner | null; at: string }
 
+type FiscalChip = {
+  mode: 'mock' | 'live' | 'off' | 'unknown'
+  shift: string
+  lastError?: string
+}
+
+function playErrorBeep() {
+  try {
+    const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
+    if (!Ctx) return
+    const ctx = new Ctx()
+    const o = ctx.createOscillator()
+    const g = ctx.createGain()
+    o.type = 'square'
+    o.frequency.value = 220
+    g.gain.value = 0.08
+    o.connect(g)
+    g.connect(ctx.destination)
+    o.start()
+    setTimeout(() => {
+      o.frequency.value = 140
+    }, 90)
+    setTimeout(() => {
+      o.stop()
+      void ctx.close()
+    }, 220)
+  } catch {
+    /* autoplay / unsupported */
+  }
+}
+
+function humanizePosError(msg: string): string {
+  const m = (msg || '').toLowerCase()
+  if (!msg) return 'Невідома помилка'
+  if (m.includes('товар не знайдено') || m.includes('not found'))
+    return 'Товар не знайдено. Перевірте штрихкод або F2 — пошук за назвою.'
+  if (
+    m.includes('недостатн') ||
+    (m.includes('немає') && m.includes('залиш')) ||
+    m.includes('немає на складі')
+  )
+    return `${msg} Зробіть прихід або зменшіть кількість у чеку.`
+  if (m.includes('зміну') || m.includes('shift'))
+    return msg.includes('відкри') ? msg : 'Спочатку відкрийте касову зміну (кнопка зверху).'
+  if (m.includes('checkbox') || m.includes('фіскал') || m.includes('fiscal'))
+    return msg
+  if (m.includes('network') || m.includes('failed to fetch'))
+    return 'Немає зв’язку з сервером. Перевірте мережу або збережіть у офлайн-чергу.'
+  return msg
+}
+
 export function PosPage() {
   const { user } = useAuth()
   const scanRef = useRef<HTMLInputElement>(null)
@@ -56,10 +107,86 @@ export function PosPage() {
   const [giftPay, setGiftPay] = useState(0)
   const [weight, setWeight] = useState<number | null>(null)
   const [fiscalInfo, setFiscalInfo] = useState('')
+  const [showMorePay, setShowMorePay] = useState(false)
+  const [fiscalChip, setFiscalChip] = useState<FiscalChip>({ mode: 'unknown', shift: '—' })
+
+  function reportError(msg: string) {
+    const text = humanizePosError(msg)
+    setError(text)
+    playErrorBeep()
+    scanRef.current?.focus()
+  }
 
   useEffect(() => {
     document.body.classList.add('pos-fullscreen')
     return () => document.body.classList.remove('pos-fullscreen')
+  }, [])
+
+  // Keep focus on scanner when not typing in another field
+  useEffect(() => {
+    const keep = () => {
+      const el = document.activeElement as HTMLElement | null
+      if (!el) {
+        scanRef.current?.focus()
+        return
+      }
+      const tag = el.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable) return
+      if (el.closest('.pos-modal')) return
+      scanRef.current?.focus()
+    }
+    const t = window.setInterval(keep, 2500)
+    window.addEventListener('click', keep)
+    return () => {
+      clearInterval(t)
+      window.removeEventListener('click', keep)
+    }
+  }, [])
+
+  // Fiscal status chip (wave 18)
+  useEffect(() => {
+    let alive = true
+    const load = async () => {
+      try {
+        const s = await api<{ enabled?: boolean; liveMode?: boolean; provider?: string }>('/api/prro/settings')
+        if (!alive) return
+        if (!s.enabled) {
+          setFiscalChip({ mode: 'off', shift: 'вимкнено' })
+          return
+        }
+        const mode: FiscalChip['mode'] = s.liveMode ? 'live' : 'mock'
+        if (!s.liveMode) {
+          setFiscalChip({ mode, shift: 'simulate' })
+          return
+        }
+        try {
+          const st = await api<{ ok?: boolean; status?: string; error?: string; mode?: string }>(
+            '/api/prro/checkbox/shift',
+          )
+          if (!alive) return
+          setFiscalChip({
+            mode,
+            shift: st.status || '—',
+            lastError: st.error || undefined,
+          })
+        } catch (e) {
+          if (!alive) return
+          setFiscalChip({
+            mode,
+            shift: 'помилка',
+            lastError: e instanceof Error ? e.message : 'статус недоступний',
+          })
+        }
+      } catch {
+        if (alive) setFiscalChip({ mode: 'unknown', shift: '—' })
+      }
+    }
+    void load()
+    const t = window.setInterval(load, 60_000)
+    return () => {
+      alive = false
+      clearInterval(t)
+    }
   }, [])
 
   useEffect(() => {
@@ -183,7 +310,7 @@ export function PosPage() {
       addProduct(product)
       setScan('')
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Помилка')
+      reportError(err instanceof Error ? err.message : 'Помилка')
     }
     scanRef.current?.focus()
   }
@@ -211,7 +338,7 @@ export function PosPage() {
         setMessage(`Клієнт: ${list[0].name}`)
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Помилка')
+      reportError(e instanceof Error ? e.message : 'Помилка')
     }
   }
 
@@ -225,7 +352,7 @@ export function PosPage() {
       setShift(s)
       setMessage('Зміну відкрито')
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Помилка')
+      reportError(err instanceof Error ? err.message : 'Помилка')
     }
   }
 
@@ -241,7 +368,7 @@ export function PosPage() {
       setShift(null)
       setMessage('Зміну закрито (Z-звіт нижче)')
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Помилка')
+      reportError(err instanceof Error ? err.message : 'Помилка')
     }
   }
 
@@ -250,7 +377,7 @@ export function PosPage() {
     try {
       setShiftReport(await api(`/api/cash/shift/${shift.id}/report`))
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Помилка')
+      reportError(err instanceof Error ? err.message : 'Помилка')
     }
   }
 
@@ -300,12 +427,20 @@ export function PosPage() {
 
   async function printReceipt(docId: string) {
     try {
-      const res = await api<{ sentToAgent: boolean; agentStatus?: string }>(`/api/print/receipt/${docId}`, {
+      const res = await api<{
+        sentToAgent: boolean
+        agentStatus?: string
+        message?: string
+      }>(`/api/print/receipt/${docId}`, {
         method: 'POST',
       })
-      setMessage(res.sentToAgent ? 'Чек відправлено на друк' : `Чек збережено (agent: ${res.agentStatus || 'offline'})`)
+      if (res.sentToAgent) {
+        setMessage(res.message || 'Чек відправлено на друк')
+      } else {
+        reportError(res.message || `Чек не надруковано (agent: ${res.agentStatus || 'offline'}). Повторіть друк.`)
+      }
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Друк не вдався')
+      reportError(e instanceof Error ? e.message : 'Друк не вдався')
     }
   }
 
@@ -315,7 +450,7 @@ export function PosPage() {
       setWeight(w.kg)
       setMessage(`Вага: ${w.kg} кг`)
     } catch {
-      setError('Ваги недоступні (запустіть agent)')
+      reportError('Ваги недоступні (запустіть agent на 5088)')
     }
   }
 
@@ -332,7 +467,7 @@ export function PosPage() {
         await checkout('card')
       }
     } catch {
-      setError('Банк. термінал недоступний')
+      reportError('Банк. термінал недоступний (agent)')
     }
   }
 
@@ -378,7 +513,7 @@ export function PosPage() {
   async function checkout(method: 'cash' | 'card' | 'mixed') {
     if (cart.length === 0) return
     if (!shift) {
-      setError('Спочатку відкрийте касову зміну')
+      reportError('Спочатку відкрийте касову зміну')
       return
     }
     setBusy(true)
@@ -419,11 +554,19 @@ export function PosPage() {
         }),
       })
       setMessage(`Продаж ${doc.number}: ${money(doc.totalAmount)}`)
-      setFiscalInfo(
-        doc.fiscalFiscalNumber
-          ? `Фіскал № ${doc.fiscalFiscalNumber} (статус ${doc.fiscalStatus})`
-          : `Фіскал: ${doc.fiscalStatus ?? 0}`
-      )
+      const fs = doc.fiscalStatus ?? 0
+      // FiscalStatus: None=0 Pending=1 Fiscalized=2 Failed=3
+      if (fs === 3) {
+        reportError('Фіскалізація Failed — перевірте пРРО. Якщо Live+блок увімкнено, продаж не мав пройти.')
+      } else if (fs === 2 || doc.fiscalFiscalNumber) {
+        setFiscalInfo(
+          doc.fiscalFiscalNumber
+            ? `Фіскал № ${doc.fiscalFiscalNumber} ✓`
+            : 'Фіскал: OK',
+        )
+      } else {
+        setFiscalInfo(fs === 0 ? 'Фіскал: вимкнено / не застосовано' : `Фіскал: статус ${fs}`)
+      }
       setLastSaleId(doc.id)
       setCart([])
       setPaidCash(0)
@@ -441,7 +584,7 @@ export function PosPage() {
       }).catch(() => {})
       await printReceipt(doc.id)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Помилка оплати')
+      reportError(err instanceof Error ? err.message : 'Помилка оплати')
     } finally {
       setBusy(false)
       scanRef.current?.focus()
@@ -450,7 +593,7 @@ export function PosPage() {
 
   async function returnLast() {
     if (!lastSaleId) {
-      setError('Немає останнього чека')
+      reportError('Немає останнього чека')
       return
     }
     try {
@@ -461,9 +604,18 @@ export function PosPage() {
       setMessage(`Повернення ${doc.number}`)
       setLastSaleId(null)
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Помилка')
+      reportError(e instanceof Error ? e.message : 'Помилка')
     }
   }
+
+  const fiscalLabel =
+    fiscalChip.mode === 'off'
+      ? 'пРРО вимк.'
+      : fiscalChip.mode === 'mock'
+        ? `пРРО Mock · ${fiscalChip.shift}`
+        : fiscalChip.mode === 'live'
+          ? `пРРО Live · ${fiscalChip.shift}`
+          : 'пРРО …'
 
   return (
     <div className="pos">
@@ -477,8 +629,15 @@ export function PosPage() {
               {user?.displayName}
               {shift ? ` · зміна з ${new Date(shift.openedAt).toLocaleTimeString('uk-UA')}` : ' · зміна закрита'}
               {' · '}
-              <span className="muted">F2 товар · F3 клієнт · F8 готівка · F9 відкласти · Esc · full-screen</span>
+              <span className="muted">F2 товар · F3 клієнт · F8 готівка · F9 відкласти · Esc</span>
             </p>
+            <div
+              className={`pos-fiscal-chip pos-fiscal-${fiscalChip.mode}${fiscalChip.lastError ? ' pos-fiscal-err' : ''}`}
+              title={fiscalChip.lastError || fiscalLabel}
+            >
+              {fiscalLabel}
+              {fiscalChip.lastError ? ` · ${fiscalChip.lastError.slice(0, 80)}` : ''}
+            </div>
           </div>
           <div className="pos-shift-actions">
             <button
@@ -543,9 +702,14 @@ export function PosPage() {
             F2 Пошук
           </button>
           {lastSaleId && (
-            <button className="btn btn-danger" type="button" onClick={returnLast}>
-              Повернення останнього
-            </button>
+            <>
+              <button className="btn btn-ghost" type="button" onClick={() => printReceipt(lastSaleId)}>
+                Повторити друк
+              </button>
+              <button className="btn btn-danger" type="button" onClick={returnLast}>
+                Повернення останнього
+              </button>
+            </>
           )}
         </div>
 
@@ -671,26 +835,6 @@ export function PosPage() {
           </div>
         )}
 
-        <label className="field">
-          <span className="muted">Готівка</span>
-          <input type="number" value={paidCash} onChange={(e) => setPaidCash(Number(e.target.value))} />
-        </label>
-        <label className="field">
-          <span className="muted">Картка</span>
-          <input type="number" value={paidCard} onChange={(e) => setPaidCard(Number(e.target.value))} />
-        </label>
-        <label className="field">
-          <span className="muted">Бонуси (списати)</span>
-          <input type="number" value={useBonus} onChange={(e) => setUseBonus(Number(e.target.value))} />
-        </label>
-        <label className="field">
-          <span className="muted">Сертифікат код</span>
-          <input value={giftCode} onChange={(e) => setGiftCode(e.target.value)} placeholder="GC-DEMO-1000" />
-        </label>
-        <label className="field">
-          <span className="muted">Сертифікат ₴</span>
-          <input type="number" value={giftPay} onChange={(e) => setGiftPay(Number(e.target.value))} />
-        </label>
         {weight != null && <div className="muted">Вага: {weight} кг</div>}
         {fiscalInfo && <div className="pos-msg">{fiscalInfo}</div>}
 
@@ -718,18 +862,46 @@ export function PosPage() {
         >
           Змішана
         </button>
-        <button className="btn btn-ghost" type="button" onClick={readWeight}>
-          Ваги
-        </button>
         <button className="btn btn-ghost" type="button" onClick={holdCheck} disabled={cart.length === 0}>
           Відкласти (F9)
-        </button>
-        <button className="btn btn-ghost" type="button" onClick={enqueueOffline} disabled={cart.length === 0}>
-          Офлайн-черга
         </button>
         <button className="btn btn-danger" type="button" onClick={() => setCart([])}>
           Очистити чек
         </button>
+
+        <button className="btn btn-ghost" type="button" onClick={() => setShowMorePay((v) => !v)}>
+          {showMorePay ? 'Сховати додатково' : 'Ще… (бонуси, ваги, офлайн)'}
+        </button>
+        {showMorePay && (
+          <>
+            <label className="field">
+              <span className="muted">Готівка (змішана)</span>
+              <input type="number" value={paidCash} onChange={(e) => setPaidCash(Number(e.target.value))} />
+            </label>
+            <label className="field">
+              <span className="muted">Картка (змішана)</span>
+              <input type="number" value={paidCard} onChange={(e) => setPaidCard(Number(e.target.value))} />
+            </label>
+            <label className="field">
+              <span className="muted">Бонуси (списати)</span>
+              <input type="number" value={useBonus} onChange={(e) => setUseBonus(Number(e.target.value))} />
+            </label>
+            <label className="field">
+              <span className="muted">Сертифікат код</span>
+              <input value={giftCode} onChange={(e) => setGiftCode(e.target.value)} placeholder="GC-DEMO-1000" />
+            </label>
+            <label className="field">
+              <span className="muted">Сертифікат ₴</span>
+              <input type="number" value={giftPay} onChange={(e) => setGiftPay(Number(e.target.value))} />
+            </label>
+            <button className="btn btn-ghost" type="button" onClick={readWeight}>
+              Ваги
+            </button>
+            <button className="btn btn-ghost" type="button" onClick={enqueueOffline} disabled={cart.length === 0}>
+              Офлайн-черга
+            </button>
+          </>
+        )}
       </aside>
 
       {showSearch && (

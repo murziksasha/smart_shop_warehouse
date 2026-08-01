@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, type Doc, DocumentType, money } from '../api/client'
 import { useAuth } from '../store/auth'
+import { DayWizard } from '../components/DayWizard'
 
 export function DashboardPage() {
   const { user } = useAuth()
@@ -39,6 +40,8 @@ export function DashboardPage() {
         {user?.displayName} · сервер: <strong>{health}</strong> · Ctrl+K — пошук
         {isCashier ? ' · роль каса' : ''}
       </p>
+
+      <DayWizard />
 
       <div className="grid-2" style={{ marginBottom: '1.25rem' }}>
         <div className="card">
