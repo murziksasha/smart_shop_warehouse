@@ -1,0 +1,265 @@
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using SoftForTorg.Server.Auth;
+using SoftForTorg.Server.Data;
+using SoftForTorg.Server.Domain;
+using SoftForTorg.Server.Services;
+using SoftForTorg.Shared;
+
+namespace SoftForTorg.Server.Controllers;
+
+[ApiController]
+[Authorize]
+[Route("api")]
+public class Wave4Controller(
+    PeriodService periods,
+    TemplateService templates,
+    NotificationService notifications,
+    InventoryOfflineService invOffline,
+    DashboardService dashboard,
+    PrintService print,
+    AppDbContext db) : ControllerBase
+{
+    private Guid UserId()
+    {
+        var id = User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub");
+        return Guid.Parse(id!);
+    }
+
+    // —— Dashboard ——
+    [HttpGet("dashboard")]
+    public async Task<ActionResult> Dash([FromServices] IHttpClientFactory http, [FromServices] IConfiguration config)
+    {
+        await notifications.RefreshLowStockAsync();
+        var agentOnline = false;
+        try
+        {
+            var client = http.CreateClient("agent");
+            client.Timeout = TimeSpan.FromSeconds(1);
+            var url = (config["HardwareAgent:Url"] ?? "http://127.0.0.1:5088").TrimEnd('/') + "/health";
+            agentOnline = (await client.GetAsync(url)).IsSuccessStatusCode;
+        }
+        catch { /* offline */ }
+        await notifications.RefreshActionableAsync(agentOnline);
+        return Ok(await dashboard.SnapshotAsync());
+    }
+
+    // —— Periods ——
+    [HttpGet("periods")]
+    public async Task<ActionResult> PeriodList() => Ok(new
+    {
+        items = await periods.ListAsync(),
+        lastClosedTo = await periods.GetLastClosedToAsync()
+    });
+
+    [HttpPost("periods/close")]
+    [RequirePermission(Permissions.SettingsManage)]
+    public async Task<ActionResult> PeriodClose([FromBody] CloseIn input)
+    {
+        try { return Ok(await periods.CloseAsync(input.PeriodTo, UserId(), input.Comment)); }
+        catch (InvalidOperationException ex) { return BadRequest(new { message = ex.Message }); }
+    }
+
+    [HttpPost("periods/delete-stats")]
+    [RequirePermission(Permissions.SettingsManage)]
+    public async Task<ActionResult> DeleteStats([FromBody] DeleteStatsIn input)
+    {
+        try { return Ok(await periods.DeleteStatsAsync(input.Before, UserId(), input.KeepBalances)); }
+        catch (InvalidOperationException ex) { return BadRequest(new { message = ex.Message }); }
+    }
+
+    public record CloseIn(DateTime PeriodTo, string? Comment);
+    public record DeleteStatsIn(DateTime Before, bool KeepBalances = true);
+
+    // —— Templates ——
+    [HttpGet("templates")]
+    public async Task<ActionResult> TplList([FromQuery] string? code) => Ok(await templates.ListAsync(code));
+
+    [HttpPost("templates")]
+    [RequirePermission(Permissions.SettingsManage)]
+    public async Task<ActionResult> TplSave([FromBody] PrintTemplate tpl) => Ok(await templates.SaveAsync(tpl));
+
+    [HttpPost("templates/preview/receipt/{documentId:guid}")]
+    public async Task<ActionResult> TplPreview(Guid documentId)
+    {
+        try
+        {
+            var text = await templates.RenderReceiptAsync(documentId, print);
+            return Ok(new { text });
+        }
+        catch (InvalidOperationException ex) { return BadRequest(new { message = ex.Message }); }
+    }
+
+    // —— Notifications ——
+    [HttpGet("notifications")]
+    public async Task<ActionResult> NotifList() => Ok(await notifications.ListAsync());
+
+    [HttpPost("notifications/{id:guid}/read")]
+    public async Task<ActionResult> NotifRead(Guid id)
+    {
+        await notifications.MarkReadAsync(id);
+        return Ok(new { ok = true });
+    }
+
+    [HttpPost("notifications/read-all")]
+    public async Task<ActionResult> NotifReadAll()
+    {
+        await notifications.MarkAllReadAsync();
+        return Ok(new { ok = true });
+    }
+
+    // —— Inventory offline ——
+    [HttpPost("inventory/offline-sync")]
+    public async Task<ActionResult> InvSync([FromBody] InvSyncIn input)
+    {
+        return Ok(await invOffline.SyncAsync(input.ClientKey, input.WarehouseId, input.Lines, UserId()));
+    }
+
+    [HttpGet("inventory/offline-batches")]
+    public async Task<ActionResult> InvBatches() => Ok(await invOffline.ListAsync());
+
+    public record InvSyncIn(string ClientKey, Guid WarehouseId, List<InventoryLineDto> Lines);
+
+    // —— Extended reports ——
+    [HttpGet("reports/turnover")]
+    public async Task<ActionResult> Turnover([FromQuery] DateTime? from, [FromQuery] DateTime? to)
+    {
+        var f = (from ?? DateTime.UtcNow.AddDays(-30)).Date;
+        var t = (to ?? DateTime.UtcNow).Date.AddDays(1);
+        var moves = await db.StockMovements
+            .Where(m => m.OccurredAt >= f && m.OccurredAt < t)
+            .GroupBy(m => m.ProductId)
+            .Select(g => new
+            {
+                productId = g.Key,
+                inQty = g.Where(x => x.Kind == StockMovementKind.In).Sum(x => x.Quantity),
+                outQty = g.Where(x => x.Kind == StockMovementKind.Out).Sum(x => x.Quantity)
+            })
+            .ToListAsync();
+        var names = await db.Products.ToDictionaryAsync(p => p.Id, p => p.Name);
+        return Ok(moves.Select(m => new
+        {
+            m.productId,
+            name = names.GetValueOrDefault(m.productId, "?"),
+            m.inQty,
+            m.outQty,
+            net = m.inQty - m.outQty
+        }).OrderByDescending(x => x.outQty).Take(100));
+    }
+
+    [HttpGet("reports/cash")]
+    public async Task<ActionResult> CashReport([FromQuery] DateTime? from, [FromQuery] DateTime? to)
+    {
+        var f = (from ?? DateTime.UtcNow.AddDays(-30)).Date;
+        var t = (to ?? DateTime.UtcNow).Date.AddDays(1);
+        var sales = await db.Documents
+            .Where(d => d.Type == DocumentType.Sale && d.Status == DocumentStatus.Posted
+                        && d.PostedAt >= f && d.PostedAt < t)
+            .ToListAsync();
+        return Ok(new
+        {
+            cash = sales.Sum(s => s.PaidCash),
+            card = sales.Sum(s => s.PaidCard),
+            bonus = sales.Sum(s => s.PaidBonus),
+            gift = sales.Sum(s => s.PaidGiftCert),
+            total = sales.Sum(s => s.TotalAmount),
+            checks = sales.Count
+        });
+    }
+
+    [HttpGet("reports/suppliers")]
+    public async Task<ActionResult> Suppliers([FromQuery] DateTime? from, [FromQuery] DateTime? to)
+    {
+        var f = (from ?? DateTime.UtcNow.AddDays(-90)).Date;
+        var t = (to ?? DateTime.UtcNow).Date.AddDays(1);
+        var rows = await db.Documents
+            .Include(d => d.Partner)
+            .Where(d => d.Type == DocumentType.Receipt && d.Status == DocumentStatus.Posted
+                        && d.PostedAt >= f && d.PostedAt < t && d.PartnerId != null)
+            .GroupBy(d => new { d.PartnerId, Name = d.Partner!.Name })
+            .Select(g => new { g.Key.PartnerId, g.Key.Name, docs = g.Count(), sum = g.Sum(x => x.TotalAmount) })
+            .OrderByDescending(x => x.sum)
+            .Take(50)
+            .ToListAsync();
+        return Ok(rows);
+    }
+
+    [HttpGet("reports/inventory-value")]
+    public async Task<ActionResult> InvValue()
+    {
+        var rows = await (
+            from b in db.StockBalances
+            join p in db.Products on b.ProductId equals p.Id
+            join w in db.Warehouses on b.WarehouseId equals w.Id
+            where b.Quantity != 0
+            select new
+            {
+                warehouse = w.Name,
+                product = p.Name,
+                b.Quantity,
+                b.AvgPurchasePrice,
+                value = b.Quantity * b.AvgPurchasePrice,
+                retailValue = b.Quantity * p.RetailPrice
+            }).OrderByDescending(x => x.value).Take(200).ToListAsync();
+        return Ok(new
+        {
+            totalCost = rows.Sum(r => r.value),
+            totalRetail = rows.Sum(r => r.retailValue),
+            rows
+        });
+    }
+
+    // —— Company ——
+    [HttpGet("company")]
+    public async Task<ActionResult> CompanyGet() => Ok(await db.Companies.FirstAsync());
+
+    [HttpPut("company")]
+    public async Task<ActionResult> CompanySave([FromBody] Company input)
+    {
+        var c = await db.Companies.FirstAsync();
+        c.Name = input.Name;
+        c.LegalName = input.LegalName;
+        c.TaxId = input.TaxId;
+        c.CurrencyCode = input.CurrencyCode;
+        c.CurrencySymbol = input.CurrencySymbol;
+        await db.SaveChangesAsync();
+        return Ok(c);
+    }
+
+    // —— Search (command palette) ——
+    [HttpGet("search")]
+    public async Task<ActionResult> Search([FromQuery] string q, [FromQuery] int take = 20)
+    {
+        if (string.IsNullOrWhiteSpace(q)) return Ok(Array.Empty<object>());
+        var term = q.Trim();
+        var products = await db.Products.Where(p => p.IsActive &&
+            (p.Name.Contains(term) || (p.Barcode != null && p.Barcode.Contains(term)) || (p.Article != null && p.Article.Contains(term))))
+            .Take(take).Select(p => new { type = "product", p.Id, title = p.Name, subtitle = p.Barcode }).ToListAsync();
+        var partners = await db.Partners.Where(p => p.IsActive &&
+            (p.Name.Contains(term) || (p.Phone != null && p.Phone.Contains(term))))
+            .Take(take).Select(p => new { type = "partner", p.Id, title = p.Name, subtitle = p.Phone }).ToListAsync();
+        var docs = await db.Documents.Where(d => d.Number.Contains(term))
+            .OrderByDescending(d => d.DocumentDate).Take(take)
+            .Select(d => new { type = "document", d.Id, title = d.Number, subtitle = d.Type.ToString() }).ToListAsync();
+        return Ok(products.Cast<object>().Concat(partners).Concat(docs));
+    }
+
+    // —— Products pagination ——
+    [HttpGet("products/page")]
+    public async Task<ActionResult> ProductsPage([FromQuery] string? q, [FromQuery] int page = 1, [FromQuery] int pageSize = 50)
+    {
+        page = Math.Max(1, page);
+        pageSize = Math.Clamp(pageSize, 10, 200);
+        var query = db.Products.Include(p => p.ProductType).Where(p => p.IsActive);
+        if (!string.IsNullOrWhiteSpace(q))
+        {
+            var term = q.Trim();
+            query = query.Where(p => p.Name.Contains(term) || (p.Barcode != null && p.Barcode.Contains(term)) || (p.Article != null && p.Article.Contains(term)));
+        }
+        var total = await query.CountAsync();
+        var items = await query.OrderBy(p => p.Name).Skip((page - 1) * pageSize).Take(pageSize).ToListAsync();
+        return Ok(new { total, page, pageSize, items });
+    }
+}

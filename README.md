@@ -1,0 +1,164 @@
+# SoftForTorg (Торг Софт)
+
+Локальна web-програма обліку торгівлі: клон логіки [Торгсофт](https://torgsoft.ua/) з сучасним UI/UX.
+
+- **Клієнт:** браузер (React)
+- **Сервер:** ASP.NET Core 8 (API + static UI)
+- **БД:** SQLite (1 ПК) або PostgreSQL (LAN / кілька кас)
+- **Обладнання:** локальний Hardware Agent на кожній касі
+
+## Швидкий старт (розробка)
+
+### Вимоги
+- .NET 8 SDK
+- Node.js 20+
+
+### 1. API
+
+```powershell
+cd server
+dotnet run
+```
+
+API: http://127.0.0.1:5080  
+Swagger (Development): http://127.0.0.1:5080/swagger  
+
+### 2. Web UI
+
+```powershell
+cd web
+npm install
+npm run dev
+```
+
+UI: http://127.0.0.1:5173 (проксі `/api` → API)
+
+### 3. Hardware Agent (опційно)
+
+```powershell
+cd agent
+dotnet run
+```
+
+http://127.0.0.1:5088/health
+
+### Облікові записи (seed)
+
+| Логін   | Пароль  | Роль    |
+|---------|---------|---------|
+| admin   | admin   | Власник |
+| cashier | cashier | Касир   |
+
+## Сценарій «день магазину»
+
+1. Увійти як `admin`
+2. **Прихід** — додати демо-товари на склад і провести
+3. **Каса** — відкрити зміну, відсканувати `4820000000001`, продати
+4. **Склад** — перевірити залишки
+5. **Документи** — журнал приходів і реалізацій
+
+## Режими БД
+
+`server/appsettings.json`:
+
+```json
+"Database": {
+  "Provider": "Sqlite"
+}
+```
+
+Для LAN / кількох кас:
+
+```json
+"Database": {
+  "Provider": "PostgreSQL"
+},
+"ConnectionStrings": {
+  "PostgreSQL": "Host=SERVER_IP;Port=5432;Database=softfortorg;Username=...;Password=..."
+},
+"Urls": "http://0.0.0.0:5080"
+```
+
+На касах відкривати `http://SERVER_IP:5080` (після `npm run build` і копіювання `web/dist` у `server/wwwroot`) або dev-проксі.
+
+## Збірка UI в сервер
+
+```powershell
+cd web
+npm run build
+# скопіювати dist → server/wwwroot
+```
+
+```powershell
+# PowerShell
+Remove-Item -Recurse -Force server\wwwroot -ErrorAction SilentlyContinue
+Copy-Item -Recurse web\dist server\wwwroot
+```
+
+Після цього достатньо `dotnet run --project server`.
+
+## Структура
+
+```
+SoftForTorg/
+  server/     # ASP.NET Core API
+  web/        # React + TypeScript
+  agent/      # Hardware Agent (stub)
+  shared/     # спільні enum/permissions
+  docs/       # глосарій, parity checklist
+  deploy/     # Windows install scripts
+```
+
+## Дорожня карта
+
+Див. `docs/parity-checklist.md`.
+
+- **Хвиля 0:** каркас, auth, UI shell ✅
+- **Хвиля 1:** товари, POS, документи, склад, звіти, бекап, друк ✅
+- **Хвиля 2:** мережа, рахунки, маркетинг, пРРО, offline ✅
+- **Хвиля 3:** місця/S/N/ремонт, виробництво, ТТН, маркетплейси, банк, зарплата, ПН, PWA ✅
+- **Хвиля 4:** періоди, шаблони, звіти+, offline інвент, Ctrl+K, теми, docs ✅
+- **Хвиля 5:** сторно, RBAC UI, hybrid offline POS, Docker PG, unit tests, health/ready ✅ — **v1.1**
+- **Хвиля 6:** SignalR, bulk reprice, EAN-13, дебіторка, audit CSV, agent drivers, RBAC API ✅ — **v1.2**
+- **Хвиля 7:** price history, auto-backup, supplier orders, day-close, integrations UI, smoke E2E ✅ — **v1.3**
+- **Хвиля 8:** schema upgrade (no wipe), Checkbox live, COM scales, Playwright ✅ — **v1.4**
+- **Хвиля 9:** Checkbox sign-in, CAS/DIGI scales, Windows Services installer ✅ — **v1.5**
+- **Хвиля 10:** update check, multi-store catalog/stock sync, tray status ✅
+- **Хвиля 11:** integrity scan, product archive, sales-by-cashier ✅
+- **Хвиля 12 / v2.0:** diagnostics, vacuum, release package, Admin UI ✅
+- **Хвиля 13 / v2.1:** МЕДОК export, cashier stations, ZPL labels ✅
+- **Хвиля 14 / v2.2:** production hardening (stock, backup verify, shift, winspool) ✅
+- **Хвиля 15 / v2.3:** POS fullscreen, role home, server held checks, CSV, notifs ✅
+- **Хвиля 16 / v2.4:** cash book, settlements, distribute, serial-on-sale ✅
+- **Хвиля 17 / v2.5:** NP live TTN, inventory variance/recount, Prom import polish ✅
+
+## Швидкий старт (все разом)
+
+```powershell
+.\deploy\windows\start-all.ps1
+# або: cd server; dotnet run   +   cd agent; dotnet run
+```
+
+Посібник: `docs/user-guide-ua.md`
+
+## Хвиля 3–4 — що вміє
+
+| Модуль | API / UI |
+|--------|----------|
+| Місця зберігання | `/api/locations`, меню «Місця» |
+| Серійники / гарантія | `/api/serials` |
+| Ремонт | `/api/repairs` + запчастини зі складу |
+| Виробництво | техкарти, замовлення, `produce` |
+| ТТН | НП live (API key, mock off) / Укрпошта mock |
+| Маркетплейси | Prom live/mock sync → bulk import у продаж + CRM |
+| Розсилки | SMS/Viber/Email campaigns |
+| Банк | Приват/Mono import + auto-match |
+| Мін. залишки | low stock + auto-order |
+| Зарплата | % від продажів + оклад |
+| Податкові | ПН 20% + XML Ф1 |
+| PWA | `/mobile/inventory` + service worker |
+| пРРО | Mock + **Checkbox** provider |
+
+## Ліцензія
+
+Приватний проєкт для власного бізнесу.

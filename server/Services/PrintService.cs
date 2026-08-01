@@ -1,0 +1,133 @@
+using System.Text;
+using Microsoft.EntityFrameworkCore;
+using SoftForTorg.Server.Data;
+
+namespace SoftForTorg.Server.Services;
+
+public record ReceiptPrintModel(
+    string CompanyName,
+    string DocumentNumber,
+    DateTime Date,
+    string Cashier,
+    List<ReceiptLineModel> Lines,
+    decimal Total,
+    decimal PaidCash,
+    decimal PaidCard,
+    decimal Change,
+    string? Footer
+);
+
+public record ReceiptLineModel(string Name, decimal Qty, decimal Price, decimal Amount);
+
+public record LabelPrintModel(string Name, string? Barcode, decimal Price, string? Article);
+
+public class PrintService(AppDbContext db, IConfiguration config)
+{
+    public async Task<ReceiptPrintModel> BuildReceiptAsync(Guid documentId)
+    {
+        var doc = await db.Documents
+            .Include(d => d.Lines).ThenInclude(l => l.Product)
+            .Include(d => d.CreatedByUser)
+            .FirstOrDefaultAsync(d => d.Id == documentId)
+            ?? throw new InvalidOperationException("Документ не знайдено.");
+
+        var company = await db.Companies.FirstAsync();
+        var paid = doc.PaidCash + doc.PaidCard;
+        var change = Math.Max(0, paid - doc.TotalAmount);
+
+        return new ReceiptPrintModel(
+            company.Name,
+            doc.Number,
+            doc.PostedAt ?? doc.DocumentDate,
+            doc.CreatedByUser?.DisplayName ?? "",
+            doc.Lines.OrderBy(l => l.LineNo).Select(l => new ReceiptLineModel(
+                l.Product?.Name ?? "?",
+                l.Quantity,
+                l.Price,
+                l.Amount
+            )).ToList(),
+            doc.TotalAmount,
+            doc.PaidCash,
+            doc.PaidCard,
+            change,
+            "Дякуємо за покупку! (нефіскальний чек)"
+        );
+    }
+
+    public string FormatReceiptText(ReceiptPrintModel m)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine(Center(m.CompanyName, 32));
+        sb.AppendLine(Center("НЕФІСКАЛЬНИЙ ЧЕК", 32));
+        sb.AppendLine(new string('-', 32));
+        sb.AppendLine($"№ {m.DocumentNumber}");
+        sb.AppendLine(m.Date.ToLocalTime().ToString("dd.MM.yyyy HH:mm"));
+        if (!string.IsNullOrEmpty(m.Cashier))
+            sb.AppendLine($"Касир: {m.Cashier}");
+        sb.AppendLine(new string('-', 32));
+        foreach (var l in m.Lines)
+        {
+            sb.AppendLine(l.Name.Length > 32 ? l.Name[..32] : l.Name);
+            sb.AppendLine($"  {l.Qty:0.###} x {l.Price:0.00} = {l.Amount:0.00}");
+        }
+        sb.AppendLine(new string('-', 32));
+        sb.AppendLine($"РАЗОМ: {m.Total:0.00} грн");
+        if (m.PaidCash > 0) sb.AppendLine($"Готівка: {m.PaidCash:0.00}");
+        if (m.PaidCard > 0) sb.AppendLine($"Картка: {m.PaidCard:0.00}");
+        if (m.Change > 0) sb.AppendLine($"Решта: {m.Change:0.00}");
+        sb.AppendLine(new string('-', 32));
+        if (!string.IsNullOrEmpty(m.Footer))
+            sb.AppendLine(Center(m.Footer, 32));
+        sb.AppendLine();
+        sb.AppendLine();
+        sb.AppendLine();
+        return sb.ToString();
+    }
+
+    /// <summary>Простий ESC/POS: ініціалізація + текст + відріз.</summary>
+    public byte[] ToEscPos(string text)
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        var list = new List<byte>();
+        list.AddRange(new byte[] { 0x1B, 0x40 }); // init
+        try
+        {
+            list.AddRange(Encoding.GetEncoding(866).GetBytes(text));
+        }
+        catch
+        {
+            list.AddRange(Encoding.UTF8.GetBytes(text));
+        }
+        list.AddRange(new byte[] { 0x1D, 0x56, 0x00 }); // full cut
+        return list.ToArray();
+    }
+
+    public async Task<List<LabelPrintModel>> BuildLabelsAsync(IEnumerable<Guid> productIds)
+    {
+        var ids = productIds.ToList();
+        var products = await db.Products.Where(p => ids.Contains(p.Id)).ToListAsync();
+        return products.Select(p => new LabelPrintModel(p.Name, p.Barcode, p.RetailPrice, p.Article)).ToList();
+    }
+
+    public string FormatLabelText(LabelPrintModel m)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine(m.Name.Length > 28 ? m.Name[..28] : m.Name);
+        if (!string.IsNullOrEmpty(m.Article)) sb.AppendLine($"Арт: {m.Article}");
+        sb.AppendLine($"{m.Price:0.00} грн");
+        if (!string.IsNullOrEmpty(m.Barcode)) sb.AppendLine(m.Barcode);
+        return sb.ToString();
+    }
+
+    public string FormatLabelZpl(LabelPrintModel m, int copies = 1) =>
+        ZplLabelBuilder.Build(m.Name, m.Barcode, m.Price, m.Article, copies);
+
+    private static string Center(string s, int width)
+    {
+        if (s.Length >= width) return s[..width];
+        var pad = (width - s.Length) / 2;
+        return new string(' ', pad) + s;
+    }
+
+    public string AgentUrl => config["HardwareAgent:Url"] ?? "http://127.0.0.1:5088";
+}

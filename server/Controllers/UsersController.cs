@@ -1,0 +1,81 @@
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using SoftForTorg.Server.Auth;
+using SoftForTorg.Server.Data;
+using SoftForTorg.Server.Domain;
+using SoftForTorg.Server.Services;
+using SoftForTorg.Shared;
+
+namespace SoftForTorg.Server.Controllers;
+
+public record UserListItem(Guid Id, string Login, string DisplayName, string RoleCode, string RoleName, bool IsActive);
+public record CreateUserRequest(string Login, string DisplayName, string Password, string RoleCode);
+public record UpdateUserRequest(string DisplayName, string? Password, string RoleCode, bool IsActive);
+
+[ApiController]
+[Authorize]
+[RequirePermission(Permissions.UsersManage)]
+[Route("api/users")]
+public class UsersController(AppDbContext db) : ControllerBase
+{
+    [HttpGet]
+    public async Task<ActionResult<List<UserListItem>>> List()
+    {
+        var users = await db.Users.Include(u => u.Role).OrderBy(u => u.Login).ToListAsync();
+        return Ok(users.Select(u => new UserListItem(
+            u.Id, u.Login, u.DisplayName, u.Role!.Code, u.Role.Name, u.IsActive)).ToList());
+    }
+
+    [HttpGet("roles")]
+    public async Task<ActionResult> Roles()
+    {
+        var roles = await db.Roles.OrderBy(r => r.Name)
+            .Select(r => new { r.Id, r.Code, r.Name, Permissions = AuthService.ParsePermissions(r.PermissionsJson) })
+            .ToListAsync();
+        return Ok(roles);
+    }
+
+    [HttpPost]
+    public async Task<ActionResult<UserListItem>> Create([FromBody] CreateUserRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.Login) || string.IsNullOrWhiteSpace(request.Password))
+            return BadRequest(new { message = "Логін і пароль обов'язкові" });
+
+        if (await db.Users.AnyAsync(u => u.Login == request.Login.Trim()))
+            return BadRequest(new { message = "Такий логін уже існує" });
+
+        var role = await db.Roles.FirstOrDefaultAsync(r => r.Code == request.RoleCode)
+            ?? throw new InvalidOperationException("Роль не знайдено");
+
+        var user = new User
+        {
+            Login = request.Login.Trim(),
+            DisplayName = request.DisplayName.Trim(),
+            PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.Password),
+            RoleId = role.Id
+        };
+        db.Users.Add(user);
+        await db.SaveChangesAsync();
+        return Ok(new UserListItem(user.Id, user.Login, user.DisplayName, role.Code, role.Name, true));
+    }
+
+    [HttpPut("{id:guid}")]
+    public async Task<ActionResult<UserListItem>> Update(Guid id, [FromBody] UpdateUserRequest request)
+    {
+        var user = await db.Users.Include(u => u.Role).FirstOrDefaultAsync(u => u.Id == id);
+        if (user is null) return NotFound();
+
+        var role = await db.Roles.FirstOrDefaultAsync(r => r.Code == request.RoleCode)
+            ?? throw new InvalidOperationException("Роль не знайдено");
+
+        user.DisplayName = request.DisplayName.Trim();
+        user.RoleId = role.Id;
+        user.IsActive = request.IsActive;
+        if (!string.IsNullOrWhiteSpace(request.Password))
+            user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.Password);
+
+        await db.SaveChangesAsync();
+        return Ok(new UserListItem(user.Id, user.Login, user.DisplayName, role.Code, role.Name, user.IsActive));
+    }
+}

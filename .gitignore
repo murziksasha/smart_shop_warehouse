@@ -1,0 +1,27 @@
+## .NET
+**/bin/
+**/obj/
+*.user
+*.suo
+.vs/
+
+## Node
+web/node_modules/
+web/dist/
+
+## Data
+*.db
+*.db-shm
+*.db-wal
+server/wwwroot/
+
+## OS / IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+## Logs
+*.log
+npm-debug.log*

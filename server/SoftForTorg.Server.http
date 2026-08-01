@@ -1,0 +1,6 @@
+@SoftForTorg.Server_HostAddress = http://localhost:5070
+
+GET {{SoftForTorg.Server_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###
