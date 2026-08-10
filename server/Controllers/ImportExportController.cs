@@ -2,7 +2,9 @@ using System.Security.Claims;
 using System.Text;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using SoftForTorg.Server.Auth;
 using SoftForTorg.Server.Services;
+using SoftForTorg.Shared;
 
 namespace SoftForTorg.Server.Controllers;
 
@@ -12,6 +14,7 @@ namespace SoftForTorg.Server.Controllers;
 public class ImportExportController(ImportExportService ie) : ControllerBase
 {
     [HttpGet("products.csv")]
+    [RequirePermission(Permissions.ProductsView, Permissions.ProductsEdit)]
     public async Task<IActionResult> ExportProducts()
     {
         var csv = await ie.ExportProductsCsvAsync();
@@ -19,6 +22,7 @@ public class ImportExportController(ImportExportService ie) : ControllerBase
     }
 
     [HttpGet("partners.csv")]
+    [RequirePermission(Permissions.PartnersView, Permissions.PartnersEdit)]
     public async Task<IActionResult> ExportPartners()
     {
         var csv = await ie.ExportPartnersCsvAsync();
@@ -26,6 +30,7 @@ public class ImportExportController(ImportExportService ie) : ControllerBase
     }
 
     [HttpPost("products.csv")]
+    [RequirePermission(Permissions.ProductsEdit)]
     public async Task<ActionResult> ImportProducts()
     {
         using var reader = new StreamReader(Request.Body, Encoding.UTF8);
@@ -35,6 +40,7 @@ public class ImportExportController(ImportExportService ie) : ControllerBase
     }
 
     [HttpPost("partners.csv")]
+    [RequirePermission(Permissions.PartnersEdit)]
     public async Task<ActionResult> ImportPartners()
     {
         using var reader = new StreamReader(Request.Body, Encoding.UTF8);

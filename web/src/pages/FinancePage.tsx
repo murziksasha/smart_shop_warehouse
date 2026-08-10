@@ -39,10 +39,16 @@ export function FinancePage() {
   }, [centerId])
 
   return (
-    <div>
-      <h1 className="page-title">Фінанси / мережа</h1>
-      <p className="page-sub">Касова книга · взаєморозрахунки · розподіл (хвилі 15–16)</p>
-      {err && <div className="error-box">{err}</div>}
+    <div data-testid="finance-page">
+      <div className="page-header" data-testid="page-header">
+        <h1 className="page-title">Фінанси / мережа</h1>
+        <p className="page-sub">Касова книга · взаєморозрахунки · розподіл</p>
+      </div>
+      {err && (
+        <div className="error-box" role="alert">
+          {err}
+        </div>
+      )}
       {msg && <div className="card" style={{ marginBottom: 12, borderColor: 'rgba(34,197,94,0.4)' }}>{msg}</div>}
 
       <div className="toolbar">

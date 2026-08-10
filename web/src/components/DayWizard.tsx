@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { api } from '../api/client'
+import { api, money } from '../api/client'
+import { track } from '../lib/telemetry'
 import './DayWizard.css'
 
 type StepId = 'shift' | 'receipt' | 'pos' | 'close' | 'backup'
@@ -40,36 +41,101 @@ const STEPS: Step[] = [
   {
     id: 'close',
     title: 'Z / закрити зміну',
-    body: 'На касі: «Z / Закрити». За потреби закрийте фіскальну зміну Checkbox у Налаштуваннях.',
-    to: '/pos',
+    body: 'Перегляньте підсумок дня нижче, потім на касі «Z / Закрити».',
+    to: '/pos?close=1',
     cta: 'Закрити зміну →',
   },
   {
     id: 'backup',
     title: 'Бекап',
-    body: 'Зробіть резервну копію БД (особливо перед оновленням). Перевірка цілісності — у restore.',
+    body: 'Зробіть резервну копію БД (особливо перед оновленням). Кнопка «Зараз» — швидкий day-бекап.',
     to: '/settings',
-    cta: 'Бекап →',
+    cta: 'Налаштування →',
   },
 ]
 
 const STORAGE = 'sft_day_wizard'
 
+type DayChecklist = {
+  openShiftsCount: number
+  salesCount: number
+  salesSum: number
+  cash: number
+  card: number
+  returnsCount: number
+  draftDocuments: number
+  failedFiscal: number
+  closedShiftsToday: number
+  suggested?: {
+    openShiftDone?: boolean
+    salesDone?: boolean
+    closeDone?: boolean
+    needsClose?: boolean
+    needsFiscalCheck?: boolean
+  }
+}
+
+function todayKey() {
+  return new Date().toISOString().slice(0, 10)
+}
+
 export function DayWizard() {
   const [open, setOpen] = useState(() => localStorage.getItem(STORAGE + '_hide') !== '1')
   const [done, setDone] = useState<Record<string, boolean>>(() => {
     try {
-      return JSON.parse(localStorage.getItem(STORAGE) || '{}')
+      const raw = JSON.parse(localStorage.getItem(STORAGE) || '{}') as {
+        day?: string
+        steps?: Record<string, boolean>
+      }
+      if (!raw.day && !raw.steps) return raw as Record<string, boolean>
+      if (raw.day === todayKey()) return raw.steps || {}
+      return {}
     } catch {
       return {}
     }
   })
-  const [openShifts, setOpenShifts] = useState<number | null>(null)
+  const [checklist, setChecklist] = useState<DayChecklist | null>(null)
+  const [apiHint, setApiHint] = useState('')
+  const [backupBusy, setBackupBusy] = useState(false)
+  const [backupMsg, setBackupMsg] = useState('')
 
+  // Wave 26 + 41: API-driven day state + checklist
   useEffect(() => {
-    api<any>('/api/reports/day-close')
-      .then((d) => setOpenShifts(Number(d?.openShifts ?? 0)))
-      .catch(() => setOpenShifts(null))
+    let cancelled = false
+    Promise.all([
+      api<DayChecklist>('/api/ops/day-checklist').catch(() => null),
+      api<{ openShifts?: number; salesCount?: number; closedShifts?: number }>('/api/reports/day-close').catch(
+        () => null,
+      ),
+      api<{ salesTodayCount?: number; openShifts?: number }>('/api/dashboard').catch(() => null),
+    ]).then(([cl, dayClose, dash]) => {
+      if (cancelled) return
+      if (cl) setChecklist(cl)
+
+      const opens = Number(cl?.openShiftsCount ?? dayClose?.openShifts ?? dash?.openShifts ?? 0)
+      const sales = Number(cl?.salesCount ?? dayClose?.salesCount ?? dash?.salesTodayCount ?? 0)
+      const closed = Number(cl?.closedShiftsToday ?? dayClose?.closedShifts ?? 0)
+
+      setDone((prev) => {
+        const next = { ...prev }
+        if (cl?.suggested?.openShiftDone || opens > 0 || sales > 0) next.shift = true
+        if (cl?.suggested?.salesDone || sales > 0) next.pos = true
+        if (cl?.suggested?.closeDone || (closed > 0 && opens === 0)) next.close = true
+        localStorage.setItem(STORAGE, JSON.stringify({ day: todayKey(), steps: next }))
+        return next
+      })
+
+      const parts: string[] = []
+      if (opens > 0) parts.push(`${opens} відкр. змін`)
+      if (sales > 0) parts.push(`${sales} чеків`)
+      if (closed > 0) parts.push(`${closed} закр.`)
+      if ((cl?.draftDocuments ?? 0) > 0) parts.push(`${cl!.draftDocuments} чернеток`)
+      if ((cl?.failedFiscal ?? 0) > 0) parts.push(`${cl!.failedFiscal} фіск. помилок`)
+      setApiHint(parts.join(' · '))
+    })
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   const progress = useMemo(() => {
@@ -78,10 +144,15 @@ export function DayWizard() {
     return { doneReq, totalReq: required.length, pct: Math.round((doneReq / required.length) * 100) }
   }, [done])
 
+  function persist(next: Record<string, boolean>) {
+    localStorage.setItem(STORAGE, JSON.stringify({ day: todayKey(), steps: next }))
+  }
+
   function toggle(id: StepId) {
     setDone((prev) => {
       const next = { ...prev, [id]: !prev[id] }
-      localStorage.setItem(STORAGE, JSON.stringify(next))
+      persist(next)
+      track('day_wizard.toggle', { id, done: !!next[id] })
       return next
     })
   }
@@ -89,6 +160,27 @@ export function DayWizard() {
   function reset() {
     setDone({})
     localStorage.removeItem(STORAGE)
+    track('day_wizard.reset')
+  }
+
+  /** Wave 44: quick day backup without leaving dashboard. */
+  async function runDayBackup() {
+    setBackupBusy(true)
+    setBackupMsg('')
+    try {
+      const res = await api<{ fileName?: string; sizeBytes?: number }>('/api/backup/day', { method: 'POST' })
+      setBackupMsg(res.fileName ? `OK: ${res.fileName}` : 'Бекап створено')
+      setDone((prev) => {
+        const next = { ...prev, backup: true }
+        persist(next)
+        return next
+      })
+      track('day_wizard.backup_day')
+    } catch (e) {
+      setBackupMsg(e instanceof Error ? e.message : 'Помилка бекапу')
+    } finally {
+      setBackupBusy(false)
+    }
   }
 
   if (!open) {
@@ -107,13 +199,13 @@ export function DayWizard() {
   }
 
   return (
-    <div className="day-wizard card">
+    <div className="day-wizard card" data-testid="day-wizard">
       <div className="day-wizard-head">
         <div>
           <strong>День магазину</strong>
           <div className="muted" style={{ fontSize: '0.85rem' }}>
             5 кроків · прогрес {progress.doneReq}/{progress.totalReq}
-            {openShifts != null ? ` · відкритих змін: ${openShifts}` : ''}
+            {apiHint ? ` · ${apiHint}` : ''}
           </div>
         </div>
         <div className="toolbar" style={{ margin: 0 }}>
@@ -137,11 +229,56 @@ export function DayWizard() {
         <div className="day-wizard-bar-fill" style={{ width: `${progress.pct}%` }} />
       </div>
 
+      {/* Wave 41: live day totals for close polish */}
+      {checklist && (
+        <div className="day-wizard-summary" data-testid="day-wizard-summary" style={{ margin: '10px 0' }}>
+          <div className="grid-2" style={{ gap: 8 }}>
+            <div className="card" style={{ padding: '8px 10px', margin: 0 }}>
+              <div className="muted" style={{ fontSize: '0.75rem' }}>
+                Продажі сьогодні
+              </div>
+              <div style={{ fontWeight: 700 }} className="money">
+                {money(checklist.salesSum)} · {checklist.salesCount} чек.
+              </div>
+            </div>
+            <div className="card" style={{ padding: '8px 10px', margin: 0 }}>
+              <div className="muted" style={{ fontSize: '0.75rem' }}>
+                Готівка / картка
+              </div>
+              <div style={{ fontWeight: 700 }} className="money">
+                {money(checklist.cash)} / {money(checklist.card)}
+              </div>
+            </div>
+          </div>
+          {checklist.suggested?.needsClose && (
+            <div className="pos-offline-banner" style={{ marginTop: 8 }} role="status">
+              <strong>Зміна відкрита</strong>
+              <span>
+                <Link to="/pos?close=1" onClick={() => track('day_wizard.close_cta')}>
+                  Закрити Z →
+                </Link>
+              </span>
+            </div>
+          )}
+          {checklist.suggested?.needsFiscalCheck && (
+            <div className="error-box" style={{ marginTop: 8 }} role="alert">
+              Є помилки фіскалізації ({checklist.failedFiscal}) — перевірте пРРО
+            </div>
+          )}
+          {(checklist.draftDocuments ?? 0) > 0 && (
+            <div className="muted" style={{ marginTop: 6, fontSize: '0.85rem' }}>
+              <Link to="/documents?status=0">Чернетки: {checklist.draftDocuments}</Link>
+              {checklist.returnsCount > 0 ? ` · повернень: ${checklist.returnsCount}` : ''}
+            </div>
+          )}
+        </div>
+      )}
+
       <ol className="day-wizard-steps">
         {STEPS.map((s, i) => {
           const isDone = !!done[s.id]
           return (
-            <li key={s.id} className={isDone ? 'done' : ''}>
+            <li key={s.id} className={isDone ? 'done' : ''} data-step={s.id}>
               <label className="day-wizard-check">
                 <input type="checkbox" checked={isDone} onChange={() => toggle(s.id)} />
                 <span className="day-wizard-num">{i + 1}</span>
@@ -149,13 +286,40 @@ export function DayWizard() {
                   <div className="day-wizard-title">
                     {s.title}
                     {s.optional && <span className="muted"> · опційно</span>}
+                    {isDone && (
+                      <span className="badge badge-ok" style={{ marginLeft: 6 }}>
+                        OK
+                      </span>
+                    )}
                   </div>
                   <div className="muted" style={{ fontSize: '0.85rem' }}>
                     {s.body}
                   </div>
-                  <Link className="day-wizard-link" to={s.to}>
-                    {s.cta}
-                  </Link>
+                  {s.id === 'backup' ? (
+                    <div className="toolbar" style={{ marginTop: 6, gap: 8, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        data-testid="day-wizard-backup"
+                        disabled={backupBusy}
+                        onClick={() => void runDayBackup()}
+                      >
+                        {backupBusy ? 'Бекап…' : 'Бекап зараз'}
+                      </button>
+                      <Link className="day-wizard-link" to={s.to} onClick={() => track('day_wizard.cta', { id: s.id })}>
+                        {s.cta}
+                      </Link>
+                      {backupMsg && (
+                        <span className="muted" style={{ fontSize: '0.8rem' }} data-testid="day-wizard-backup-msg">
+                          {backupMsg}
+                        </span>
+                      )}
+                    </div>
+                  ) : (
+                    <Link className="day-wizard-link" to={s.to} onClick={() => track('day_wizard.cta', { id: s.id })}>
+                      {s.cta}
+                    </Link>
+                  )}
                 </div>
               </label>
             </li>

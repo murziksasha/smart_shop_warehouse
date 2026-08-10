@@ -1,9 +1,11 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using SoftForTorg.Server.Auth;
 using SoftForTorg.Server.Data;
 using SoftForTorg.Server.Domain;
 using SoftForTorg.Server.Services;
+using SoftForTorg.Shared;
 
 namespace SoftForTorg.Server.Controllers;
 
@@ -12,18 +14,37 @@ namespace SoftForTorg.Server.Controllers;
 [Route("api/prro")]
 public class PrroController(PrroService prro, AppDbContext db) : ControllerBase
 {
+    private const string SecretMask = "********";
+
     [HttpGet("settings")]
-    public async Task<ActionResult> GetSettings() => Ok(await prro.GetSettingsAsync());
+    [RequirePermission(Permissions.SettingsManage, Permissions.FiscalUse, Permissions.PosUse)]
+    public async Task<ActionResult> GetSettings()
+    {
+        var s = await prro.GetSettingsAsync();
+        return Ok(MaskSecrets(s));
+    }
 
     [HttpPut("settings")]
-    public async Task<ActionResult> SaveSettings([FromBody] PrroSettings settings) =>
-        Ok(await prro.SaveSettingsAsync(settings));
+    [RequirePermission(Permissions.SettingsManage)]
+    public async Task<ActionResult> SaveSettings([FromBody] PrroSettings settings)
+    {
+        // Keep existing secrets when UI sends mask / empty (do not wipe LicenseKey/PIN by accident).
+        var current = await prro.GetSettingsAsync();
+        if (IsMaskedOrEmpty(settings.LicenseKey))
+            settings.LicenseKey = current.LicenseKey;
+        if (IsMaskedOrEmpty(settings.CashierPin))
+            settings.CashierPin = current.CashierPin;
+        var saved = await prro.SaveSettingsAsync(settings);
+        return Ok(MaskSecrets(saved));
+    }
 
     [HttpGet("receipts")]
+    [RequirePermission(Permissions.FiscalUse, Permissions.SettingsManage, Permissions.ReportsView)]
     public async Task<ActionResult> Receipts([FromQuery] int take = 50) =>
-        Ok(await db.FiscalReceipts.OrderByDescending(r => r.CreatedAt).Take(take).ToListAsync());
+        Ok(await db.FiscalReceipts.OrderByDescending(r => r.CreatedAt).Take(Math.Clamp(take, 1, 200)).ToListAsync());
 
     [HttpPost("fiscalize/{documentId:guid}")]
+    [RequirePermission(Permissions.FiscalUse, Permissions.PosUse)]
     public async Task<ActionResult> Fiscalize(Guid documentId, [FromQuery] bool isReturn = false)
     {
         var doc = await db.Documents.Include(d => d.Lines).FirstOrDefaultAsync(d => d.Id == documentId);
@@ -34,4 +55,25 @@ public class PrroController(PrroService prro, AppDbContext db) : ControllerBase
             return Ok(new { message = "пРРО вимкнено або auto-fiscalize off", fiscalStatus = doc.FiscalStatus });
         return Ok(fr);
     }
+
+    private static bool IsMaskedOrEmpty(string? value) =>
+        string.IsNullOrWhiteSpace(value) || value == SecretMask || value.All(c => c == '*');
+
+    private static object MaskSecrets(PrroSettings s) => new
+    {
+        s.Id,
+        s.Enabled,
+        s.Provider,
+        licenseKey = string.IsNullOrEmpty(s.LicenseKey) ? "" : SecretMask,
+        hasLicenseKey = !string.IsNullOrEmpty(s.LicenseKey),
+        s.CashierName,
+        s.PointName,
+        s.AutoFiscalizeSales,
+        s.BonusPercent,
+        s.ApiBaseUrl,
+        s.LiveMode,
+        cashierPin = string.IsNullOrEmpty(s.CashierPin) ? "" : SecretMask,
+        hasCashierPin = !string.IsNullOrEmpty(s.CashierPin),
+        s.CashierLogin
+    };
 }

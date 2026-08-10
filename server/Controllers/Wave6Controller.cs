@@ -73,6 +73,9 @@ public class Wave6Controller(
         await db.SaveChangesAsync();
         await audit.LogAsync(UserId(), "bulk_reprice", "Product", null, $"count={updated}");
         await realtime.NotifyToastAsync("Переоцінка", $"Оновлено цін: {updated}", "/products");
+        // notify clients to refresh product grids
+        foreach (var id in request.Items.Select(i => i.ProductId).Distinct().Take(50))
+            await realtime.NotifyProductChangedAsync(id, "bulk_reprice");
         return Ok(new { updated });
     }
 

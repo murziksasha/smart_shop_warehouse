@@ -1,8 +1,23 @@
 import { useEffect, useState } from 'react'
 import { api, downloadAuthed, money, type Warehouse } from '../api/client'
+import {
+  clearTelemetry,
+  flushTelemetryToServer,
+  getTelemetryEvents,
+  isServerTelemetryEnabled,
+  isTelemetryEnabled,
+  setServerTelemetryEnabled,
+  setTelemetryEnabled,
+  telemetrySummary,
+} from '../lib/telemetry'
+import { PageHeader } from '../components/PageHeader'
 
 export function AdminToolsPage() {
-  const [tab, setTab] = useState<'sync' | 'integrity' | 'diagnostics' | 'stations' | 'about'>('diagnostics')
+  const [tab, setTab] = useState<
+    'sync' | 'integrity' | 'diagnostics' | 'stations' | 'about' | 'usage'
+  >('diagnostics')
+  const [usageTick, setUsageTick] = useState(0)
+  const [serverUsage, setServerUsage] = useState<any>(null)
   const [stations, setStations] = useState<any[]>([])
   const [stForm, setStForm] = useState({ code: 'POS1', name: 'Каса 1', agentUrl: 'http://127.0.0.1:5088' })
   const [msg, setMsg] = useState('')
@@ -70,10 +85,15 @@ export function AdminToolsPage() {
     }
   }
 
+  const usage = telemetrySummary()
+
   return (
-    <div>
-      <h1 className="page-title">Адмін / хвилі 10–12</h1>
-      <p className="page-sub">Синхронізація, цілісність, діагностика, реліз 2.0</p>
+    <div data-testid="admin-page">
+      <PageHeader
+        title="Система / Діагностика"
+        subtitle="Синхронізація, цілісність, usage telemetry (локально)"
+        breadcrumbs={[{ label: 'Огляд', to: '/' }, { label: 'Адмін' }]}
+      />
       {err && <div className="error-box">{err}</div>}
       {msg && (
         <div className="card" style={{ marginBottom: '1rem', borderColor: 'rgba(34,197,94,0.4)' }}>
@@ -85,6 +105,7 @@ export function AdminToolsPage() {
         {(
           [
             ['diagnostics', 'Діагностика'],
+            ['usage', 'Використання'],
             ['sync', 'Синхронізація'],
             ['integrity', 'Цілісність'],
             ['stations', 'Каси/станції'],
@@ -96,6 +117,137 @@ export function AdminToolsPage() {
           </button>
         ))}
       </div>
+
+      {tab === 'usage' && (
+        <div className="card" data-testid="admin-usage">
+          <h3 style={{ marginTop: 0 }}>Локальна телеметрія (хвиля 28)</h3>
+          <p className="muted">
+            Події лише в цьому браузері (ring buffer 500). Без PII. Не надсилається на сервер.
+          </p>
+          <label className="field" style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <input
+              type="checkbox"
+              checked={isTelemetryEnabled()}
+              onChange={(e) => {
+                setTelemetryEnabled(e.target.checked)
+                setUsageTick((t) => t + 1)
+              }}
+              data-testid="telemetry-toggle"
+            />
+            <span>Локальний збір {usageTick >= 0 ? '' : ''}</span>
+          </label>
+          <label className="field" style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <input
+              type="checkbox"
+              checked={isServerTelemetryEnabled()}
+              onChange={(e) => {
+                setServerTelemetryEnabled(e.target.checked)
+                setUsageTick((t) => t + 1)
+              }}
+              data-testid="telemetry-server-toggle"
+            />
+            <span>Надсилати на сервер (JSONL, хвиля 30)</span>
+          </label>
+          <div className="grid-2" style={{ marginTop: 12 }}>
+            <div>
+              <div className="muted">Всього подій</div>
+              <div style={{ fontSize: '1.5rem', fontWeight: 700 }}>{usage.total}</div>
+            </div>
+            <div>
+              <div className="muted">Воронка оплати</div>
+              <div>
+                open {usage.funnel.payOpen} · ok {usage.funnel.payOk} · err {usage.funnel.payErr}
+              </div>
+            </div>
+          </div>
+          <h4>Топ подій</h4>
+          <table>
+            <thead>
+              <tr>
+                <th>Подія</th>
+                <th className="money">N</th>
+              </tr>
+            </thead>
+            <tbody>
+              {usage.top.map(([name, n]) => (
+                <tr key={name}>
+                  <td>
+                    <code>{name}</code>
+                  </td>
+                  <td className="money">{n}</td>
+                </tr>
+              ))}
+              {usage.top.length === 0 && (
+                <tr>
+                  <td colSpan={2} className="muted">
+                    Поки порожньо — попрацюйте в касі/меню
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+          <div className="toolbar" style={{ marginTop: 12 }}>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => {
+                const blob = new Blob([JSON.stringify(getTelemetryEvents(), null, 2)], {
+                  type: 'application/json',
+                })
+                const a = document.createElement('a')
+                a.href = URL.createObjectURL(blob)
+                a.download = `sft-telemetry-${Date.now()}.json`
+                a.click()
+              }}
+            >
+              Export JSON
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              data-testid="telemetry-flush"
+              onClick={async () => {
+                setServerTelemetryEnabled(true)
+                const r = await flushTelemetryToServer()
+                if (r) setMsg(`Надіслано на сервер: ${r.accepted}`)
+                else setErr('Не вдалося надіслати (мережа / opt-out)')
+                setUsageTick((t) => t + 1)
+              }}
+            >
+              Flush → сервер
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={async () => {
+                try {
+                  setServerUsage(await api('/api/telemetry/summary?days=7'))
+                } catch (e) {
+                  setErr(e instanceof Error ? e.message : 'summary fail')
+                }
+              }}
+            >
+              Summary сервера
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger"
+              onClick={() => {
+                clearTelemetry()
+                setUsageTick((t) => t + 1)
+                setMsg('Локальну телеметрію очищено')
+              }}
+            >
+              Очистити
+            </button>
+          </div>
+          {serverUsage && (
+            <pre style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: 12 }}>
+              {JSON.stringify(serverUsage, null, 2)}
+            </pre>
+          )}
+        </div>
+      )}
 
       {tab === 'sync' && (
         <div className="grid-2">

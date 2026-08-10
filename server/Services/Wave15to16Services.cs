@@ -83,6 +83,32 @@ public class HeldReceiptService(AppDbContext db)
         db.HeldReceipts.Remove(h);
         await db.SaveChangesAsync();
     }
+
+    /// <summary>Wave 43: remove all held for user.</summary>
+    public async Task<int> ClearAllAsync(Guid userId)
+    {
+        var list = await db.HeldReceipts.Where(h => h.UserId == userId).ToListAsync();
+        if (list.Count == 0) return 0;
+        db.HeldReceipts.RemoveRange(list);
+        await db.SaveChangesAsync();
+        return list.Count;
+    }
+
+    /// <summary>Wave 48: rename held receipt label.</summary>
+    public async Task<object?> RenameAsync(Guid id, Guid userId, string? label)
+    {
+        var h = await db.HeldReceipts.FirstOrDefaultAsync(x => x.Id == id && x.UserId == userId);
+        if (h is null) return null;
+        if (string.IsNullOrWhiteSpace(label))
+            h.Label = null;
+        else
+        {
+            var t = label.Trim();
+            h.Label = t.Length <= 80 ? t : t[..80];
+        }
+        await db.SaveChangesAsync();
+        return new { h.Id, h.Label, h.ClientKey, h.CreatedAt };
+    }
 }
 
 // ─── Wave 16: cash book + settlements + distribution ───
