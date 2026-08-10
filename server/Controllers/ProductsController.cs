@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using SoftForTorg.Server.Auth;
 using SoftForTorg.Server.Data;
 using SoftForTorg.Server.Domain;
+using SoftForTorg.Server.Hubs;
 using SoftForTorg.Server.Services;
 using SoftForTorg.Shared;
 
@@ -36,13 +37,99 @@ public record ProductInput(
     bool IsService = false
 );
 
+/// <summary>Partial update for inline grid editing (only sent fields change).</summary>
+public record ProductPatch(
+    string? Name = null,
+    string? Article = null,
+    string? Barcode = null,
+    string? Unit = null,
+    decimal? PurchasePrice = null,
+    decimal? RetailPrice = null,
+    decimal? WholesalePrice = null,
+    Guid? ProductTypeId = null,
+    bool ClearProductType = false,
+    bool? IsService = null
+);
+
 [ApiController]
 [Authorize]
 [Route("api/products")]
-public class ProductsController(AppDbContext db, PriceHistoryService priceHistory) : ControllerBase
+public class ProductsController(AppDbContext db, PriceHistoryService priceHistory, IRealtimeNotifier realtime) : ControllerBase
 {
     [HttpGet]
+    [RequirePermission(Permissions.ProductsView, Permissions.PosUse)]
     public async Task<ActionResult<List<ProductDto>>> List([FromQuery] string? q, [FromQuery] int take = 200)
+    {
+        take = Math.Clamp(take, 1, 500);
+        var query = BuildProductQuery(q);
+        var items = await query.OrderBy(p => p.Name).Take(take).ToListAsync();
+        return Ok(items.Select(Map).ToList());
+    }
+
+    /// <summary>Wave 22: server-side pagination for large catalogs (10k+ SKU).</summary>
+    [HttpGet("page")]
+    [RequirePermission(Permissions.ProductsView, Permissions.PosUse)]
+    public async Task<ActionResult> Page(
+        [FromQuery] string? q,
+        [FromQuery] int skip = 0,
+        [FromQuery] int take = 50,
+        [FromQuery] string? sort = "name",
+        [FromQuery] string? dir = "asc",
+        [FromQuery] Guid? typeId = null)
+    {
+        skip = Math.Max(0, skip);
+        take = Math.Clamp(take, 1, 100);
+        var query = BuildProductQuery(q);
+        if (typeId.HasValue)
+            query = query.Where(p => p.ProductTypeId == typeId);
+
+        var total = await query.CountAsync();
+        var ordered = (sort?.ToLowerInvariant()) switch
+        {
+            "retail" or "retailprice" => dir == "desc"
+                ? query.OrderByDescending(p => p.RetailPrice)
+                : query.OrderBy(p => p.RetailPrice),
+            "purchase" or "purchaseprice" => dir == "desc"
+                ? query.OrderByDescending(p => p.PurchasePrice)
+                : query.OrderBy(p => p.PurchasePrice),
+            "article" => dir == "desc"
+                ? query.OrderByDescending(p => p.Article)
+                : query.OrderBy(p => p.Article),
+            "barcode" => dir == "desc"
+                ? query.OrderByDescending(p => p.Barcode)
+                : query.OrderBy(p => p.Barcode),
+            _ => dir == "desc"
+                ? query.OrderByDescending(p => p.Name)
+                : query.OrderBy(p => p.Name),
+        };
+        var items = await ordered.Skip(skip).Take(take).ToListAsync();
+        return Ok(new
+        {
+            items = items.Select(Map).ToList(),
+            total,
+            skip,
+            take
+        });
+    }
+
+    /// <summary>Wave 33: full catalog for client XLSX (capped).</summary>
+    [HttpGet("export-all")]
+    [RequirePermission(Permissions.ProductsView, Permissions.ProductsEdit)]
+    public async Task<ActionResult> ExportAll([FromQuery] string? q, [FromQuery] int max = 50_000)
+    {
+        max = Math.Clamp(max, 1, 50_000);
+        var query = BuildProductQuery(q);
+        var total = await query.CountAsync();
+        var items = await query.OrderBy(p => p.Name).Take(max).ToListAsync();
+        return Ok(new
+        {
+            items = items.Select(Map).ToList(),
+            total,
+            truncated = total > max
+        });
+    }
+
+    private IQueryable<Product> BuildProductQuery(string? q)
     {
         var query = db.Products.Include(p => p.ProductType).Where(p => p.IsActive);
         if (!string.IsNullOrWhiteSpace(q))
@@ -53,12 +140,11 @@ public class ProductsController(AppDbContext db, PriceHistoryService priceHistor
                 (p.Article != null && p.Article.Contains(term)) ||
                 (p.Barcode != null && p.Barcode.Contains(term)));
         }
-
-        var items = await query.OrderBy(p => p.Name).Take(take).ToListAsync();
-        return Ok(items.Select(Map).ToList());
+        return query;
     }
 
     [HttpGet("by-barcode/{barcode}")]
+    [RequirePermission(Permissions.ProductsView, Permissions.PosUse)]
     public async Task<ActionResult<ProductDto>> ByBarcode(string barcode)
     {
         var product = await db.Products.Include(p => p.ProductType)
@@ -67,6 +153,7 @@ public class ProductsController(AppDbContext db, PriceHistoryService priceHistor
     }
 
     [HttpGet("{id:guid}")]
+    [RequirePermission(Permissions.ProductsView, Permissions.PosUse)]
     public async Task<ActionResult<ProductDto>> Get(Guid id)
     {
         var product = await db.Products.Include(p => p.ProductType).FirstOrDefaultAsync(p => p.Id == id);
@@ -95,6 +182,7 @@ public class ProductsController(AppDbContext db, PriceHistoryService priceHistor
         db.Products.Add(product);
         await db.SaveChangesAsync();
         await db.Entry(product).Reference(p => p.ProductType).LoadAsync();
+        await realtime.NotifyProductChangedAsync(product.Id, "created");
         return CreatedAtAction(nameof(Get), new { id = product.Id }, Map(product));
     }
 
@@ -109,10 +197,13 @@ public class ProductsController(AppDbContext db, PriceHistoryService priceHistor
         var oldR = product.RetailPrice;
         var oldW = product.WholesalePrice;
 
+        if (string.IsNullOrWhiteSpace(input.Name))
+            return BadRequest(new { message = "Назва обов'язкова" });
+
         product.Name = input.Name.Trim();
         product.Article = input.Article?.Trim();
         product.Barcode = input.Barcode?.Trim();
-        product.Unit = input.Unit;
+        product.Unit = string.IsNullOrWhiteSpace(input.Unit) ? product.Unit : input.Unit.Trim();
         product.PurchasePrice = input.PurchasePrice;
         product.RetailPrice = input.RetailPrice;
         product.WholesalePrice = input.WholesalePrice;
@@ -121,6 +212,68 @@ public class ProductsController(AppDbContext db, PriceHistoryService priceHistor
         product.UpdatedAt = DateTime.UtcNow;
         priceHistory.Track(product, oldP, oldR, oldW, "manual", null);
         await db.SaveChangesAsync();
+        await db.Entry(product).Reference(p => p.ProductType).LoadAsync();
+        await realtime.NotifyProductChangedAsync(product.Id, "updated");
+        return Ok(Map(product));
+    }
+
+    [HttpPatch("{id:guid}")]
+    [RequirePermission(Permissions.ProductsEdit)]
+    public async Task<ActionResult<ProductDto>> Patch(Guid id, [FromBody] ProductPatch input)
+    {
+        var product = await db.Products.Include(p => p.ProductType).FirstOrDefaultAsync(p => p.Id == id);
+        if (product is null) return NotFound();
+        if (!product.IsActive)
+            return BadRequest(new { message = "Неможливо редагувати архівний товар" });
+
+        var oldP = product.PurchasePrice;
+        var oldR = product.RetailPrice;
+        var oldW = product.WholesalePrice;
+        var priceChanged = false;
+
+        if (input.Name is not null)
+        {
+            if (string.IsNullOrWhiteSpace(input.Name))
+                return BadRequest(new { message = "Назва не може бути порожньою" });
+            product.Name = input.Name.Trim();
+        }
+        if (input.Article is not null)
+            product.Article = string.IsNullOrWhiteSpace(input.Article) ? null : input.Article.Trim();
+        if (input.Barcode is not null)
+            product.Barcode = string.IsNullOrWhiteSpace(input.Barcode) ? null : input.Barcode.Trim();
+        if (input.Unit is not null)
+            product.Unit = string.IsNullOrWhiteSpace(input.Unit) ? product.Unit : input.Unit.Trim();
+        if (input.PurchasePrice is { } pp)
+        {
+            if (pp < 0) return BadRequest(new { message = "Закупівельна ціна ≥ 0" });
+            product.PurchasePrice = pp;
+            priceChanged = true;
+        }
+        if (input.RetailPrice is { } rp)
+        {
+            if (rp < 0) return BadRequest(new { message = "Роздрібна ціна ≥ 0" });
+            product.RetailPrice = rp;
+            priceChanged = true;
+        }
+        if (input.WholesalePrice is { } wp)
+        {
+            product.WholesalePrice = wp;
+            priceChanged = true;
+        }
+        if (input.ClearProductType)
+            product.ProductTypeId = null;
+        else if (input.ProductTypeId.HasValue)
+            product.ProductTypeId = input.ProductTypeId;
+        if (input.IsService is { } svc)
+            product.IsService = svc;
+
+        product.UpdatedAt = DateTime.UtcNow;
+        if (priceChanged)
+            priceHistory.Track(product, oldP, oldR, oldW, "inline", null);
+
+        await db.SaveChangesAsync();
+        await db.Entry(product).Reference(p => p.ProductType).LoadAsync();
+        await realtime.NotifyProductChangedAsync(product.Id, "patched");
         return Ok(Map(product));
     }
 

@@ -1,14 +1,40 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { api, downloadAuthed } from '../api/client'
+import { useToast } from '../store/toast'
+import { PageHeader } from '../components/PageHeader'
+import { useBrand } from '../store/brand'
+import {
+  clearStationPin,
+  getStationPinSet,
+  requestSoftLock,
+  setStationPin,
+} from '../components/SoftLock'
+import {
+  credentialToJson,
+  toCreationOptions,
+  webAuthnSupported,
+} from '../lib/webauthn'
 
 type Backup = { fileName: string; createdAt: string; sizeBytes: number }
-type UserRow = { id: string; login: string; displayName: string; roleCode: string; roleName: string; isActive: boolean }
+type UserRow = {
+  id: string
+  login: string
+  displayName: string
+  roleCode: string
+  roleName: string
+  isActive: boolean
+  lastLoginAt?: string | null
+  tokenVersion?: number
+}
+type RoleTemplate = { code: string; name: string; roleCode: string; description: string }
 type Role = { id: string; code: string; name: string }
 type Audit = { id: string; action: string; entityType: string; entityId?: string; details?: string; createdAt: string }
 
 export function SettingsPage() {
+  const toast = useToast()
+  const brand = useBrand()
   const [tab, setTab] = useState<
-    'system' | 'backup' | 'import' | 'users' | 'audit' | 'prro' | 'offline' | 'integrations'
+    'system' | 'brand' | 'backup' | 'import' | 'users' | 'audit' | 'prro' | 'offline' | 'integrations'
   >('system')
   const [prro, setPrro] = useState<any>(null)
   const [offline, setOffline] = useState<any[]>([])
@@ -21,10 +47,22 @@ export function SettingsPage() {
   const [integrations, setIntegrations] = useState<any>(null)
   const [users, setUsers] = useState<UserRow[]>([])
   const [roles, setRoles] = useState<Role[]>([])
+  const [roleTemplates, setRoleTemplates] = useState<RoleTemplate[]>([])
+  const [userTemplate, setUserTemplate] = useState('')
   const [audit, setAudit] = useState<Audit[]>([])
   const [msg, setMsg] = useState('')
   const [err, setErr] = useState('')
   const [newUser, setNewUser] = useState({ login: '', displayName: '', password: '', roleCode: 'cashier' })
+  const [stationPin, setStationPinInput] = useState('')
+  const [pinSet, setPinSet] = useState(getStationPinSet)
+  const [totpEnabled, setTotpEnabled] = useState(false)
+  const [totpSecret, setTotpSecret] = useState('')
+  const [totpUrl, setTotpUrl] = useState('')
+  const [totpCode, setTotpCode] = useState('')
+  const [totpPwd, setTotpPwd] = useState('')
+  const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null)
+  const [recoveryLeft, setRecoveryLeft] = useState(0)
+  const [passkeys, setPasskeys] = useState<{ id: string; nickname?: string; createdAt: string }[]>([])
 
   async function refresh() {
     setErr('')
@@ -39,6 +77,11 @@ export function SettingsPage() {
       setBackups(await api('/api/backup'))
       setUsers(await api('/api/users'))
       setRoles(await api('/api/users/roles'))
+      try {
+        setRoleTemplates(await api('/api/users/role-templates'))
+      } catch {
+        /* older server */
+      }
       setAudit(await api('/api/audit?take=100'))
       setPrro(await api('/api/prro/settings'))
       setOffline(await api('/api/offline/queue'))
@@ -56,6 +99,15 @@ export function SettingsPage() {
 
   useEffect(() => {
     refresh()
+    api<{ enabled: boolean; recoveryCodesRemaining?: number }>('/api/auth/2fa/status')
+      .then((s) => {
+        setTotpEnabled(!!s.enabled)
+        setRecoveryLeft(s.recoveryCodesRemaining ?? 0)
+      })
+      .catch(() => {})
+    api<{ id: string; nickname?: string; createdAt: string }[]>('/api/webauthn/credentials')
+      .then(setPasskeys)
+      .catch(() => setPasskeys([]))
   }, [])
 
   async function createBackup() {
@@ -104,9 +156,12 @@ export function SettingsPage() {
   }
 
   return (
-    <div>
-      <h1 className="page-title">Налаштування</h1>
-      <p className="page-sub">Система, бекап, імпорт/експорт, користувачі, журнал</p>
+    <div data-testid="settings-page">
+      <PageHeader
+        title="Налаштування"
+        subtitle="Система, бренд, бекап, користувачі, журнал"
+        breadcrumbs={[{ label: 'Огляд', to: '/' }, { label: 'Налаштування' }]}
+      />
       {err && <div className="error-box">{err}</div>}
       {msg && <div className="card" style={{ marginBottom: '1rem', borderColor: 'rgba(34,197,94,0.4)' }}>{msg}</div>}
 
@@ -114,6 +169,7 @@ export function SettingsPage() {
         {(
           [
             ['system', 'Система'],
+            ['brand', 'Бренд'],
             ['backup', 'Бекап'],
             ['import', 'Імпорт/експорт'],
             ['users', 'Користувачі'],
@@ -131,6 +187,383 @@ export function SettingsPage() {
           Оновити
         </button>
       </div>
+
+      {tab === 'system' && webAuthnSupported() && (
+        <div className="card" style={{ marginBottom: '1rem' }} data-testid="webauthn-settings">
+          <h3 style={{ marginTop: 0 }}>Passkey / WebAuthn · хвиля 33</h3>
+          <p className="muted">Windows Hello, Touch ID, USB-ключ. HTTPS або localhost.</p>
+          <button
+            type="button"
+            className="btn btn-primary"
+            data-testid="webauthn-register"
+            onClick={async () => {
+              try {
+                const nick = prompt('Назва ключа', 'Цей ПК') || 'Passkey'
+                const optRes = await api<{ options: unknown; nickname: string }>(
+                  '/api/webauthn/register/options',
+                  { method: 'POST', body: JSON.stringify({ nickname: nick }) },
+                )
+                const publicKey = toCreationOptions(optRes)
+                const cred = (await navigator.credentials.create({ publicKey })) as PublicKeyCredential
+                if (!cred) throw new Error('Скасовано')
+                await api('/api/webauthn/register', {
+                  method: 'POST',
+                  body: JSON.stringify({ attestation: credentialToJson(cred), nickname: nick }),
+                })
+                setPasskeys(await api('/api/webauthn/credentials'))
+                toast.success('Passkey додано')
+              } catch (e) {
+                toast.error(e instanceof Error ? e.message : 'WebAuthn помилка')
+              }
+            }}
+          >
+            Зареєструвати passkey
+          </button>
+          {passkeys.length > 0 && (
+            <ul style={{ marginTop: 12 }}>
+              {passkeys.map((p) => (
+                <li key={p.id} style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 6 }}>
+                  <span>
+                    {p.nickname || 'Passkey'} · {new Date(p.createdAt).toLocaleString('uk-UA')}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={async () => {
+                      await api(`/api/webauthn/credentials/${p.id}`, { method: 'DELETE' })
+                      setPasskeys(await api('/api/webauthn/credentials'))
+                      toast.info('Видалено')
+                    }}
+                  >
+                    Видалити
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {tab === 'system' && (
+        <div className="card" style={{ marginBottom: '1rem' }} data-testid="totp-settings">
+          <h3 style={{ marginTop: 0 }}>2FA (Authenticator) · хвиля 31</h3>
+          <p className="muted">
+            TOTP (Google Authenticator / Authy). Після увімкнення вхід = пароль + 6-значний код.
+          </p>
+          <div className="muted" style={{ marginBottom: 8 }}>
+            Статус: {totpEnabled ? 'увімкнено' : 'вимкнено'}
+          </div>
+          {!totpEnabled && !totpSecret && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              data-testid="totp-setup"
+              onClick={async () => {
+                try {
+                  const s = await api<{ secret: string; otpauthUrl: string }>('/api/auth/2fa/setup', {
+                    method: 'POST',
+                  })
+                  setTotpSecret(s.secret)
+                  setTotpUrl(s.otpauthUrl)
+                  toast.info('Відскануйте secret у Authenticator')
+                } catch (e) {
+                  toast.error(e instanceof Error ? e.message : '2FA setup')
+                }
+              }}
+            >
+              Налаштувати 2FA
+            </button>
+          )}
+          {totpSecret && !totpEnabled && (
+            <div style={{ marginTop: 8 }}>
+              <div className="mono" style={{ wordBreak: 'break-all' }} data-testid="totp-secret">
+                {totpSecret}
+              </div>
+              <p className="muted" style={{ fontSize: '0.8rem' }}>
+                otpauth: {totpUrl.slice(0, 80)}…
+              </p>
+              <div className="toolbar">
+                <input
+                  placeholder="Код з додатка"
+                  value={totpCode}
+                  onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  data-testid="totp-enable-code"
+                />
+                <button
+                  type="button"
+                  className="btn btn-success"
+                  data-testid="totp-enable"
+                  onClick={async () => {
+                    try {
+                      const res = await api<{ enabled: boolean; recoveryCodes?: string[] }>(
+                        '/api/auth/2fa/enable',
+                        {
+                          method: 'POST',
+                          body: JSON.stringify({ code: totpCode }),
+                        },
+                      )
+                      setTotpEnabled(true)
+                      setTotpSecret('')
+                      setTotpCode('')
+                      if (res.recoveryCodes?.length) {
+                        setRecoveryCodes(res.recoveryCodes)
+                        setRecoveryLeft(res.recoveryCodes.length)
+                      }
+                      toast.success('2FA увімкнено', 'Збережіть recovery-коди!')
+                    } catch (e) {
+                      toast.error(e instanceof Error ? e.message : 'Код невірний')
+                    }
+                  }}
+                >
+                  Увімкнути
+                </button>
+              </div>
+            </div>
+          )}
+          {recoveryCodes && recoveryCodes.length > 0 && (
+            <div className="card" style={{ marginTop: 12, background: 'var(--bg)' }} data-testid="totp-recovery-codes">
+              <strong>Recovery-коди (показуються один раз)</strong>
+              <p className="muted" style={{ fontSize: '0.85rem' }}>
+                Збережіть у надійному місці. Кожен код — одноразовий.
+              </p>
+              <pre className="mono" style={{ fontSize: '0.95rem' }}>
+                {recoveryCodes.join('\n')}
+              </pre>
+              <button type="button" className="btn btn-ghost" onClick={() => setRecoveryCodes(null)}>
+                Зрозуміло, сховати
+              </button>
+            </div>
+          )}
+          {totpEnabled && (
+            <>
+              <div className="muted" style={{ marginTop: 8 }}>
+                Recovery-кодів залишилось: {recoveryLeft}
+              </div>
+              <div className="toolbar" style={{ marginTop: 8 }}>
+                <input
+                  placeholder="Код 2FA для нових recovery"
+                  value={totpCode}
+                  onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  data-testid="totp-regen-code"
+                />
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  data-testid="totp-regen-recovery"
+                  onClick={async () => {
+                    try {
+                      const res = await api<{ recoveryCodes: string[] }>('/api/auth/2fa/recovery-codes', {
+                        method: 'POST',
+                        body: JSON.stringify({ code: totpCode }),
+                      })
+                      setRecoveryCodes(res.recoveryCodes)
+                      setRecoveryLeft(res.recoveryCodes?.length ?? 0)
+                      setTotpCode('')
+                      toast.success('Нові recovery-коди')
+                    } catch (e) {
+                      toast.error(e instanceof Error ? e.message : 'Помилка')
+                    }
+                  }}
+                >
+                  Нові recovery-коди
+                </button>
+              </div>
+              <div className="toolbar" style={{ marginTop: 8 }}>
+                <input
+                  type="password"
+                  placeholder="Пароль"
+                  value={totpPwd}
+                  onChange={(e) => setTotpPwd(e.target.value)}
+                  data-testid="totp-disable-pwd"
+                />
+                <input
+                  placeholder="Код 2FA / recovery"
+                  value={totpCode}
+                  onChange={(e) => setTotpCode(e.target.value.replace(/[^0-9a-fA-F-]/g, '').slice(0, 12))}
+                  data-testid="totp-disable-code"
+                />
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  data-testid="totp-disable"
+                  onClick={async () => {
+                    try {
+                      await api('/api/auth/2fa/disable', {
+                        method: 'POST',
+                        body: JSON.stringify({ password: totpPwd, code: totpCode }),
+                      })
+                      setTotpEnabled(false)
+                      setTotpPwd('')
+                      setTotpCode('')
+                      setRecoveryLeft(0)
+                      setRecoveryCodes(null)
+                      toast.success('2FA вимкнено')
+                    } catch (e) {
+                      toast.error(e instanceof Error ? e.message : 'Не вдалося вимкнути')
+                    }
+                  }}
+                >
+                  Вимкнути 2FA
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {tab === 'system' && (
+        <div className="card" style={{ marginBottom: '1rem' }} data-testid="station-pin-settings">
+          <h3 style={{ marginTop: 0 }}>PIN блокування каси (хвиля 29)</h3>
+          <p className="muted">
+            Soft-lock без повного logout. Після idle — можна заблокувати вручну. PIN лише на цій станції
+            (localStorage).
+          </p>
+          <div className="toolbar">
+            <input
+              type="password"
+              inputMode="numeric"
+              placeholder="Новий PIN (4–8 цифр)"
+              value={stationPin}
+              onChange={(e) => setStationPinInput(e.target.value.replace(/\D/g, '').slice(0, 8))}
+              data-testid="station-pin-input"
+              style={{ maxWidth: 200 }}
+            />
+            <button
+              type="button"
+              className="btn btn-primary"
+              data-testid="station-pin-save"
+              onClick={() => {
+                try {
+                  setStationPin(stationPin)
+                  setPinSet(true)
+                  setStationPinInput('')
+                  toast.success('PIN збережено')
+                } catch (e) {
+                  toast.error(e instanceof Error ? e.message : 'PIN')
+                }
+              }}
+            >
+              Зберегти PIN
+            </button>
+            {pinSet && (
+              <>
+                <button type="button" className="btn btn-ghost" onClick={() => requestSoftLock()}>
+                  Заблокувати зараз
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  onClick={() => {
+                    clearStationPin()
+                    setPinSet(false)
+                    toast.info('PIN знято')
+                  }}
+                >
+                  Видалити PIN
+                </button>
+              </>
+            )}
+          </div>
+          <div className="muted" style={{ fontSize: '0.85rem' }}>
+            Статус: {pinSet ? 'PIN увімкнено' : 'не задано'}
+          </div>
+        </div>
+      )}
+
+      {tab === 'brand' && (
+        <div className="card" data-testid="brand-settings">
+          <h3 style={{ marginTop: 0 }}>White-label / бренд</h3>
+          <p className="muted">
+            Назва, ініціали, акцент, логотип — на сервері (усі каси) + локальний кеш. Назва також на чеку.
+          </p>
+          <div className="grid-2">
+            <label className="field">
+              <span>Назва</span>
+              <input
+                value={brand.name}
+                onChange={(e) => brand.setBrand({ name: e.target.value })}
+                data-testid="brand-name"
+              />
+            </label>
+            <label className="field">
+              <span>Ініціали (mark)</span>
+              <input
+                value={brand.mark}
+                maxLength={3}
+                onChange={(e) => brand.setBrand({ mark: e.target.value.slice(0, 3) })}
+                data-testid="brand-mark"
+              />
+            </label>
+            <label className="field">
+              <span>Акцентний колір</span>
+              <input
+                type="color"
+                value={brand.accent || '#3b82f6'}
+                onChange={(e) => brand.setBrand({ accent: e.target.value })}
+                data-testid="brand-accent"
+              />
+            </label>
+            <label className="field">
+              <span>Логотип (зображення)</span>
+              <input
+                type="file"
+                accept="image/*"
+                onChange={(e) => {
+                  const f = e.target.files?.[0]
+                  if (!f) return
+                  const reader = new FileReader()
+                  reader.onload = () => brand.setBrand({ logoDataUrl: String(reader.result) })
+                  reader.readAsDataURL(f)
+                }}
+              />
+            </label>
+          </div>
+          <div className="toolbar" style={{ marginTop: 12 }}>
+            <button type="button" className="btn btn-ghost" onClick={() => brand.resetBrand()}>
+              Скинути бренд
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={async () => {
+                try {
+                  await brand.saveToServer()
+                  toast.success('Бренд збережено на сервері', 'Усі каси побачать після оновлення')
+                } catch (e) {
+                  toast.error(e instanceof Error ? e.message : 'Не вдалося зберегти')
+                }
+              }}
+              data-testid="brand-save"
+            >
+              Зберегти на сервер
+            </button>
+          </div>
+          <div className="card" style={{ marginTop: 12, background: 'var(--bg)' }}>
+            <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+              {brand.logoDataUrl ? (
+                <img src={brand.logoDataUrl} alt="" style={{ width: 40, height: 40, borderRadius: 8, objectFit: 'cover' }} />
+              ) : (
+                <div
+                  className="brand-mark"
+                  style={{
+                    width: 40,
+                    height: 40,
+                    borderRadius: 10,
+                    background: brand.accent || 'var(--primary)',
+                    display: 'grid',
+                    placeItems: 'center',
+                    color: '#fff',
+                    fontWeight: 800,
+                  }}
+                >
+                  {brand.mark}
+                </div>
+              )}
+              <strong>{brand.name}</strong>
+            </div>
+          </div>
+        </div>
+      )}
 
       {tab === 'system' && (
         <div className="grid-2">
@@ -183,7 +616,7 @@ export function SettingsPage() {
           </div>
           <div className="card">
             <h3 style={{ marginTop: 0 }}>Мова / версія</h3>
-            <p>Українська · SoftForTorg v2.1 (хвиля 13)</p>
+            <p>Українська · SoftForTorg v3.0 (хвиля 20 · UX)</p>
           </div>
         </div>
       )}
@@ -356,19 +789,40 @@ export function SettingsPage() {
                   </option>
                 ))}
               </select>
+              {roleTemplates.length > 0 && (
+                <select
+                  data-testid="user-role-template"
+                  value={userTemplate}
+                  onChange={(e) => {
+                    const code = e.target.value
+                    setUserTemplate(code)
+                    const t = roleTemplates.find((x) => x.code === code)
+                    if (t) setNewUser((u) => ({ ...u, roleCode: t.roleCode }))
+                  }}
+                >
+                  <option value="">Шаблон ролі (опційно)</option>
+                  {roleTemplates.map((t) => (
+                    <option key={t.code} value={t.code}>
+                      {t.name}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
             <button className="btn btn-success" type="submit" style={{ marginTop: '0.75rem' }}>
               Створити
             </button>
           </form>
           <div className="card" style={{ padding: 0 }}>
-            <table>
+            <table data-testid="users-table">
               <thead>
                 <tr>
                   <th>Логін</th>
                   <th>Імʼя</th>
                   <th>Роль</th>
+                  <th>Останній вхід</th>
                   <th>Активний</th>
+                  <th></th>
                 </tr>
               </thead>
               <tbody>
@@ -377,7 +831,28 @@ export function SettingsPage() {
                     <td>{u.login}</td>
                     <td>{u.displayName}</td>
                     <td>{u.roleName}</td>
+                    <td className="muted" style={{ fontSize: '0.85rem' }}>
+                      {u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleString('uk-UA') : '—'}
+                    </td>
                     <td>{u.isActive ? 'так' : 'ні'}</td>
+                    <td>
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        data-testid="user-revoke-sessions"
+                        onClick={async () => {
+                          try {
+                            await api(`/api/users/${u.id}/revoke-sessions`, { method: 'POST' })
+                            toast.success(`Сесії ${u.login} завершено`)
+                            setUsers(await api('/api/users'))
+                          } catch (e) {
+                            toast.error(e instanceof Error ? e.message : 'Помилка')
+                          }
+                        }}
+                      >
+                        Завершити сесії
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -452,9 +927,11 @@ export function SettingsPage() {
             <input value={prro.cashierName || ''} onChange={(e) => setPrro({ ...prro, cashierName: e.target.value })} placeholder="Касир" />
             <input value={prro.pointName || ''} onChange={(e) => setPrro({ ...prro, pointName: e.target.value })} placeholder="Точка" />
             <input
-              value={prro.licenseKey || ''}
+              type="password"
+              autoComplete="off"
+              value={prro.licenseKey === '********' ? '' : prro.licenseKey || ''}
               onChange={(e) => setPrro({ ...prro, licenseKey: e.target.value })}
-              placeholder="License key (Checkbox)"
+              placeholder={prro.hasLicenseKey ? 'Ключ збережено (введіть новий щоб змінити)' : 'License key (Checkbox)'}
             />
             <input
               value={prro.cashierLogin || ''}
@@ -463,9 +940,10 @@ export function SettingsPage() {
             />
             <input
               type="password"
-              value={prro.cashierPin || ''}
+              autoComplete="new-password"
+              value={prro.cashierPin === '********' ? '' : prro.cashierPin || ''}
               onChange={(e) => setPrro({ ...prro, cashierPin: e.target.value })}
-              placeholder="PIN / пароль касира"
+              placeholder={prro.hasCashierPin ? 'PIN збережено (введіть новий щоб змінити)' : 'PIN / пароль касира'}
             />
             <input
               value={prro.apiBaseUrl || ''}
@@ -511,7 +989,13 @@ export function SettingsPage() {
               className="btn btn-primary"
               type="button"
               onClick={async () => {
-                await api('/api/prro/settings', { method: 'PUT', body: JSON.stringify(prro) })
+                const payload = {
+                  ...prro,
+                  // empty = keep existing secret on server
+                  licenseKey: prro.licenseKey && prro.licenseKey !== '********' ? prro.licenseKey : '',
+                  cashierPin: prro.cashierPin && prro.cashierPin !== '********' ? prro.cashierPin : '',
+                }
+                setPrro(await api('/api/prro/settings', { method: 'PUT', body: JSON.stringify(payload) }))
                 setMsg('пРРО збережено')
               }}
             >
@@ -627,8 +1111,16 @@ export function SettingsPage() {
           </label>
           <div className="grid-2">
             <input
-              placeholder="Nova Poshta API key"
-              value={integrations.novaPoshtaApiKey || ''}
+              type="password"
+              autoComplete="off"
+              placeholder={
+                integrations.hasNovaPoshtaApiKey
+                  ? 'НП key збережено (введіть новий щоб змінити)'
+                  : 'Nova Poshta API key'
+              }
+              value={
+                integrations.novaPoshtaApiKey === '********' ? '' : integrations.novaPoshtaApiKey || ''
+              }
               onChange={(e) => setIntegrations({ ...integrations, novaPoshtaApiKey: e.target.value })}
             />
             <input
@@ -642,13 +1134,21 @@ export function SettingsPage() {
               onChange={(e) => setIntegrations({ ...integrations, novaPoshtaSenderWarehouse: e.target.value })}
             />
             <input
-              placeholder="Укрпошта token"
-              value={integrations.ukrPoshtaToken || ''}
+              type="password"
+              autoComplete="off"
+              placeholder={
+                integrations.hasUkrPoshtaToken
+                  ? 'Укрпошта token збережено'
+                  : 'Укрпошта token'
+              }
+              value={integrations.ukrPoshtaToken === '********' ? '' : integrations.ukrPoshtaToken || ''}
               onChange={(e) => setIntegrations({ ...integrations, ukrPoshtaToken: e.target.value })}
             />
             <input
-              placeholder="SMS API key"
-              value={integrations.smsApiKey || ''}
+              type="password"
+              autoComplete="off"
+              placeholder={integrations.hasSmsApiKey ? 'SMS key збережено' : 'SMS API key'}
+              value={integrations.smsApiKey === '********' ? '' : integrations.smsApiKey || ''}
               onChange={(e) => setIntegrations({ ...integrations, smsApiKey: e.target.value })}
             />
             <input
@@ -657,13 +1157,17 @@ export function SettingsPage() {
               onChange={(e) => setIntegrations({ ...integrations, emailFrom: e.target.value })}
             />
             <input
-              placeholder="Приват24 token"
-              value={integrations.privatToken || ''}
+              type="password"
+              autoComplete="off"
+              placeholder={integrations.hasPrivatToken ? 'Приват token збережено' : 'Приват24 token'}
+              value={integrations.privatToken === '********' ? '' : integrations.privatToken || ''}
               onChange={(e) => setIntegrations({ ...integrations, privatToken: e.target.value })}
             />
             <input
-              placeholder="Monobank token"
-              value={integrations.monobankToken || ''}
+              type="password"
+              autoComplete="off"
+              placeholder={integrations.hasMonobankToken ? 'Mono token збережено' : 'Monobank token'}
+              value={integrations.monobankToken === '********' ? '' : integrations.monobankToken || ''}
               onChange={(e) => setIntegrations({ ...integrations, monobankToken: e.target.value })}
             />
           </div>
@@ -672,13 +1176,37 @@ export function SettingsPage() {
             type="button"
             style={{ marginTop: 12 }}
             onClick={async () => {
+              const payload = {
+                ...integrations,
+                novaPoshtaApiKey:
+                  integrations.novaPoshtaApiKey && integrations.novaPoshtaApiKey !== '********'
+                    ? integrations.novaPoshtaApiKey
+                    : '',
+                ukrPoshtaToken:
+                  integrations.ukrPoshtaToken && integrations.ukrPoshtaToken !== '********'
+                    ? integrations.ukrPoshtaToken
+                    : '',
+                smsApiKey:
+                  integrations.smsApiKey && integrations.smsApiKey !== '********'
+                    ? integrations.smsApiKey
+                    : '',
+                privatToken:
+                  integrations.privatToken && integrations.privatToken !== '********'
+                    ? integrations.privatToken
+                    : '',
+                monobankToken:
+                  integrations.monobankToken && integrations.monobankToken !== '********'
+                    ? integrations.monobankToken
+                    : '',
+              }
               setIntegrations(
                 await api('/api/integrations/settings', {
                   method: 'PUT',
-                  body: JSON.stringify(integrations),
+                  body: JSON.stringify(payload),
                 }),
               )
-              setMsg('Інтеграції збережено')
+              setMsg('Інтеграції збережено (секрети зашифровано)')
+              toast.success('Інтеграції збережено')
             }}
           >
             Зберегти інтеграції

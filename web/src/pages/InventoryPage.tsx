@@ -179,12 +179,16 @@ export function InventoryPage() {
   }
 
   return (
-    <div>
-      <h1 className="page-title">Інвентаризація</h1>
-      <p className="page-sub">
-        Факт vs облік · звіт розбіжностей · чернетка перерахунку (хвиля 17)
-      </p>
-      {error && <div className="error-box">{error}</div>}
+    <div data-testid="inventory-page">
+      <div className="page-header" data-testid="page-header">
+        <h1 className="page-title">Інвентаризація</h1>
+        <p className="page-sub">Факт vs облік · звіт розбіжностей · перерахунок</p>
+      </div>
+      {error && (
+        <div className="error-box" role="alert">
+          {error}
+        </div>
+      )}
       {ok && (
         <div className="card" style={{ marginBottom: '1rem', borderColor: 'rgba(34,197,94,0.4)' }}>
           {ok}

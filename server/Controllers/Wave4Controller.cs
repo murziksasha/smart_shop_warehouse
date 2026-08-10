@@ -30,6 +30,7 @@ public class Wave4Controller(
 
     // —— Dashboard ——
     [HttpGet("dashboard")]
+    [RequirePermission(Permissions.ReportsView, Permissions.SettingsManage, Permissions.DocumentsView)]
     public async Task<ActionResult> Dash([FromServices] IHttpClientFactory http, [FromServices] IConfiguration config)
     {
         await notifications.RefreshLowStockAsync();
@@ -48,6 +49,7 @@ public class Wave4Controller(
 
     // —— Periods ——
     [HttpGet("periods")]
+    [RequirePermission(Permissions.SettingsManage, Permissions.ReportsView)]
     public async Task<ActionResult> PeriodList() => Ok(new
     {
         items = await periods.ListAsync(),
@@ -75,6 +77,7 @@ public class Wave4Controller(
 
     // —— Templates ——
     [HttpGet("templates")]
+    [RequirePermission(Permissions.SettingsManage, Permissions.PosUse)]
     public async Task<ActionResult> TplList([FromQuery] string? code) => Ok(await templates.ListAsync(code));
 
     [HttpPost("templates")]
@@ -96,6 +99,15 @@ public class Wave4Controller(
     [HttpGet("notifications")]
     public async Task<ActionResult> NotifList() => Ok(await notifications.ListAsync());
 
+    /// <summary>Wave 40: inbox page.</summary>
+    [HttpGet("notifications/page")]
+    public async Task<ActionResult> NotifPage(
+        [FromQuery] bool? unreadOnly,
+        [FromQuery] string? kind,
+        [FromQuery] int skip = 0,
+        [FromQuery] int take = 50)
+        => Ok(await notifications.PageAsync(unreadOnly, kind, skip, take));
+
     [HttpPost("notifications/{id:guid}/read")]
     public async Task<ActionResult> NotifRead(Guid id)
     {
@@ -110,20 +122,30 @@ public class Wave4Controller(
         return Ok(new { ok = true });
     }
 
+    [HttpDelete("notifications/{id:guid}")]
+    public async Task<ActionResult> NotifDelete(Guid id)
+    {
+        var ok = await notifications.DeleteAsync(id);
+        return ok ? Ok(new { ok = true }) : NotFound();
+    }
+
     // —— Inventory offline ——
     [HttpPost("inventory/offline-sync")]
+    [RequirePermission(Permissions.DocumentsPost)]
     public async Task<ActionResult> InvSync([FromBody] InvSyncIn input)
     {
         return Ok(await invOffline.SyncAsync(input.ClientKey, input.WarehouseId, input.Lines, UserId()));
     }
 
     [HttpGet("inventory/offline-batches")]
+    [RequirePermission(Permissions.DocumentsView, Permissions.DocumentsPost)]
     public async Task<ActionResult> InvBatches() => Ok(await invOffline.ListAsync());
 
     public record InvSyncIn(string ClientKey, Guid WarehouseId, List<InventoryLineDto> Lines);
 
     // —— Extended reports ——
     [HttpGet("reports/turnover")]
+    [RequirePermission(Permissions.ReportsView)]
     public async Task<ActionResult> Turnover([FromQuery] DateTime? from, [FromQuery] DateTime? to)
     {
         var f = (from ?? DateTime.UtcNow.AddDays(-30)).Date;
@@ -150,6 +172,7 @@ public class Wave4Controller(
     }
 
     [HttpGet("reports/cash")]
+    [RequirePermission(Permissions.ReportsView, Permissions.FinanceView)]
     public async Task<ActionResult> CashReport([FromQuery] DateTime? from, [FromQuery] DateTime? to)
     {
         var f = (from ?? DateTime.UtcNow.AddDays(-30)).Date;
@@ -234,16 +257,60 @@ public class Wave4Controller(
     {
         if (string.IsNullOrWhiteSpace(q)) return Ok(Array.Empty<object>());
         var term = q.Trim();
-        var products = await db.Products.Where(p => p.IsActive &&
-            (p.Name.Contains(term) || (p.Barcode != null && p.Barcode.Contains(term)) || (p.Article != null && p.Article.Contains(term))))
-            .Take(take).Select(p => new { type = "product", p.Id, title = p.Name, subtitle = p.Barcode }).ToListAsync();
-        var partners = await db.Partners.Where(p => p.IsActive &&
-            (p.Name.Contains(term) || (p.Phone != null && p.Phone.Contains(term))))
-            .Take(take).Select(p => new { type = "partner", p.Id, title = p.Name, subtitle = p.Phone }).ToListAsync();
-        var docs = await db.Documents.Where(d => d.Number.Contains(term))
-            .OrderByDescending(d => d.DocumentDate).Take(take)
-            .Select(d => new { type = "document", d.Id, title = d.Number, subtitle = d.Type.ToString() }).ToListAsync();
-        return Ok(products.Cast<object>().Concat(partners).Concat(docs));
+        take = Math.Clamp(take, 1, 40);
+
+        // Wave 42: exact barcode/article first, then contains
+        var exactBarcode = await db.Products.AsNoTracking()
+            .Where(p => p.IsActive && p.Barcode == term)
+            .Select(p => new { type = "product", p.Id, title = p.Name, subtitle = p.Barcode, score = 0 })
+            .ToListAsync();
+        var exactArticle = await db.Products.AsNoTracking()
+            .Where(p => p.IsActive && p.Article == term)
+            .Select(p => new { type = "product", p.Id, title = p.Name, subtitle = p.Article, score = 1 })
+            .ToListAsync();
+        var products = await db.Products.AsNoTracking()
+            .Where(p => p.IsActive &&
+                (p.Name.Contains(term) || (p.Barcode != null && p.Barcode.Contains(term)) ||
+                 (p.Article != null && p.Article.Contains(term))))
+            .OrderBy(p => p.Name)
+            .Take(take)
+            .Select(p => new { type = "product", p.Id, title = p.Name, subtitle = p.Barcode, score = 2 })
+            .ToListAsync();
+
+        var partners = await db.Partners.AsNoTracking()
+            .Where(p => p.IsActive &&
+                (p.Name.Contains(term) || (p.Phone != null && p.Phone.Contains(term)) ||
+                 (p.DiscountCardCode != null && p.DiscountCardCode == term)))
+            .Take(take)
+            .Select(p => new { type = "partner", p.Id, title = p.Name, subtitle = p.Phone, score = 2 })
+            .ToListAsync();
+        var docs = await db.Documents.AsNoTracking()
+            .Where(d => d.Number.Contains(term) ||
+                        (d.FiscalFiscalNumber != null && d.FiscalFiscalNumber.Contains(term)))
+            .OrderByDescending(d => d.DocumentDate)
+            .Take(take)
+            .Select(d => new { type = "document", d.Id, title = d.Number, subtitle = d.Type.ToString(), score = 2 })
+            .ToListAsync();
+
+        var seen = new HashSet<Guid>();
+        var merged = new List<object>();
+        foreach (var p in exactBarcode.Concat(exactArticle).Concat(products).OrderBy(x => x.score))
+        {
+            if (!seen.Add(p.Id)) continue;
+            merged.Add(new { p.type, p.Id, p.title, p.subtitle });
+            if (merged.Count >= take) break;
+        }
+        foreach (var p in partners)
+        {
+            merged.Add(new { p.type, p.Id, p.title, p.subtitle });
+            if (merged.Count >= take * 2) break;
+        }
+        foreach (var d in docs)
+        {
+            merged.Add(new { d.type, d.Id, d.title, d.subtitle });
+            if (merged.Count >= take * 3) break;
+        }
+        return Ok(merged);
     }
 
     // —— Products pagination ——

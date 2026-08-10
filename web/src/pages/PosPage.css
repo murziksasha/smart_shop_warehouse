@@ -76,6 +76,62 @@ body.pos-fullscreen .pos-scan input {
   font-size: 0.9rem;
 }
 
+.pos-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.35rem;
+}
+
+.pos-net-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.2rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.pos-net-chip.online {
+  color: var(--success);
+  border-color: rgba(34, 197, 94, 0.4);
+}
+
+.pos-net-chip.offline {
+  color: var(--warning);
+  border-color: rgba(245, 158, 11, 0.45);
+  animation: pos-pulse 1.4s ease-in-out infinite;
+}
+
+.pos-station-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.2rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  cursor: pointer;
+  max-width: 10rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pos-station-chip:hover {
+  border-color: var(--accent, #3b82f6);
+}
+
+@keyframes pos-pulse {
+  50% {
+    opacity: 0.7;
+  }
+}
+
 .pos-fiscal-chip {
   display: inline-flex;
   align-items: center;
@@ -114,10 +170,159 @@ body.pos-fullscreen .pos-scan input {
 }
 
 .pos-total {
-  font-size: 2.4rem;
+  font-size: 2.6rem;
   font-weight: 800;
   line-height: 1.1;
   margin-bottom: 0.5rem;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+
+.pos-side-sticky {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  position: sticky;
+  top: 0.5rem;
+}
+
+.pos-pay-btn {
+  width: 100%;
+  min-height: 3.25rem;
+}
+
+.pos-offline-banner {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  align-items: center;
+  padding: 0.65rem 0.85rem;
+  border-radius: var(--radius);
+  border: 1px solid rgba(245, 158, 11, 0.5);
+  background: rgba(245, 158, 11, 0.12);
+  margin-bottom: 0.5rem;
+  animation: pos-pulse 1.4s ease-in-out infinite;
+}
+
+.pos-held-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 0.35rem;
+}
+
+.pos-held-tab {
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text);
+  border-radius: 999px;
+  padding: 0.35rem 0.75rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  min-height: var(--touch-min, 44px);
+}
+
+.pos-held-tab:hover {
+  border-color: var(--primary);
+  background: var(--bg-hover);
+}
+
+.pos-cart-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.pos-cart-line {
+  display: grid;
+  grid-template-columns: 1fr auto auto auto;
+  gap: 0.5rem;
+  align-items: center;
+  padding: 0.75rem 0.85rem;
+  border-bottom: 1px solid var(--border);
+  min-height: 3.5rem;
+}
+
+.pos-cart-name {
+  font-weight: 600;
+}
+
+.pos-cart-meta {
+  font-size: 0.8rem;
+}
+
+.pos-qty-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15rem;
+}
+
+.pos-qty-input {
+  width: 3.25rem;
+  text-align: center;
+  padding: 0.35rem !important;
+}
+
+.pos-cart-sum {
+  min-width: 4.5rem;
+  text-align: right;
+  font-size: 1.05rem;
+}
+
+.pos-numpad {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.35rem;
+  margin-top: 0.35rem;
+}
+
+.pos-numpad-key {
+  min-height: 2.75rem;
+  font-size: 1.1rem;
+  font-weight: 700;
+}
+
+.pos-change {
+  font-size: 1.15rem;
+  margin-top: 0.35rem;
+}
+
+.pos-search-card {
+  width: min(640px, 100%) !important;
+  max-height: min(90vh, 720px);
+  display: flex;
+  flex-direction: column;
+}
+
+.pos-search-hits {
+  max-height: 50vh;
+  overflow: auto;
+  margin-top: 0.5rem;
+}
+
+.pos-search-hit {
+  display: flex !important;
+  width: 100%;
+  justify-content: space-between;
+  margin-bottom: 4px;
+  text-align: left;
+  min-height: var(--touch-min, 44px);
+}
+
+.pos-quick {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
+  gap: 0.4rem;
+  margin: 0.35rem 0 0.5rem;
+}
+
+.pos-quick-btn {
+  flex-direction: column;
+  min-height: 3.25rem;
+  font-size: 0.8rem;
+  padding: 0.4rem;
+  gap: 0.15rem;
 }
 
 .pos-msg {

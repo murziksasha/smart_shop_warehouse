@@ -9,7 +9,15 @@ using SoftForTorg.Shared;
 
 namespace SoftForTorg.Server.Controllers;
 
-public record UserListItem(Guid Id, string Login, string DisplayName, string RoleCode, string RoleName, bool IsActive);
+public record UserListItem(
+    Guid Id,
+    string Login,
+    string DisplayName,
+    string RoleCode,
+    string RoleName,
+    bool IsActive,
+    DateTime? LastLoginAt = null,
+    int TokenVersion = 0);
 public record CreateUserRequest(string Login, string DisplayName, string Password, string RoleCode);
 public record UpdateUserRequest(string DisplayName, string? Password, string RoleCode, bool IsActive);
 
@@ -24,7 +32,8 @@ public class UsersController(AppDbContext db) : ControllerBase
     {
         var users = await db.Users.Include(u => u.Role).OrderBy(u => u.Login).ToListAsync();
         return Ok(users.Select(u => new UserListItem(
-            u.Id, u.Login, u.DisplayName, u.Role!.Code, u.Role.Name, u.IsActive)).ToList());
+            u.Id, u.Login, u.DisplayName, u.Role!.Code, u.Role.Name, u.IsActive,
+            u.LastLoginAt, u.TokenVersion)).ToList());
     }
 
     [HttpGet("roles")]
@@ -37,10 +46,17 @@ public class UsersController(AppDbContext db) : ControllerBase
     }
 
     [HttpPost]
-    public async Task<ActionResult<UserListItem>> Create([FromBody] CreateUserRequest request)
+    public async Task<ActionResult<UserListItem>> Create(
+        [FromBody] CreateUserRequest request,
+        [FromServices] IConfiguration config)
     {
         if (string.IsNullOrWhiteSpace(request.Login) || string.IsNullOrWhiteSpace(request.Password))
             return BadRequest(new { message = "Логін і пароль обов'язкові" });
+
+        var enforce = config.GetValue("Security:EnforcePasswordPolicy", true);
+        var pwdErr = PasswordPolicy.Validate(request.Password, allowWeakDev: !enforce);
+        if (pwdErr is not null)
+            return BadRequest(new { message = pwdErr });
 
         if (await db.Users.AnyAsync(u => u.Login == request.Login.Trim()))
             return BadRequest(new { message = "Такий логін уже існує" });
@@ -57,11 +73,14 @@ public class UsersController(AppDbContext db) : ControllerBase
         };
         db.Users.Add(user);
         await db.SaveChangesAsync();
-        return Ok(new UserListItem(user.Id, user.Login, user.DisplayName, role.Code, role.Name, true));
+        return Ok(new UserListItem(user.Id, user.Login, user.DisplayName, role.Code, role.Name, true, user.LastLoginAt, user.TokenVersion));
     }
 
     [HttpPut("{id:guid}")]
-    public async Task<ActionResult<UserListItem>> Update(Guid id, [FromBody] UpdateUserRequest request)
+    public async Task<ActionResult<UserListItem>> Update(
+        Guid id,
+        [FromBody] UpdateUserRequest request,
+        [FromServices] IConfiguration config)
     {
         var user = await db.Users.Include(u => u.Role).FirstOrDefaultAsync(u => u.Id == id);
         if (user is null) return NotFound();
@@ -73,9 +92,17 @@ public class UsersController(AppDbContext db) : ControllerBase
         user.RoleId = role.Id;
         user.IsActive = request.IsActive;
         if (!string.IsNullOrWhiteSpace(request.Password))
+        {
+            var enforce = config.GetValue("Security:EnforcePasswordPolicy", true);
+            var pwdErr = PasswordPolicy.Validate(request.Password, allowWeakDev: !enforce);
+            if (pwdErr is not null)
+                return BadRequest(new { message = pwdErr });
             user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.Password);
+            user.MustChangePassword = false;
+            user.TokenVersion++; // revoke existing sessions
+        }
 
         await db.SaveChangesAsync();
-        return Ok(new UserListItem(user.Id, user.Login, user.DisplayName, role.Code, role.Name, user.IsActive));
+        return Ok(new UserListItem(user.Id, user.Login, user.DisplayName, role.Code, role.Name, user.IsActive, user.LastLoginAt, user.TokenVersion));
     }
 }

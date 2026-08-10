@@ -405,9 +405,11 @@ public class StockLimitService(AppDbContext db)
         return limit;
     }
 
-    public async Task<List<object>> LowStockAsync()
+    public async Task<List<object>> LowStockAsync(Guid? warehouseId = null)
     {
-        var limits = await db.StockLimits.Include(l => l.Product).ToListAsync();
+        var q = db.StockLimits.Include(l => l.Product).AsQueryable();
+        if (warehouseId.HasValue) q = q.Where(l => l.WarehouseId == warehouseId);
+        var limits = await q.ToListAsync();
         var result = new List<object>();
         foreach (var l in limits)
         {
@@ -416,17 +418,20 @@ public class StockLimitService(AppDbContext db)
             var qty = bal?.Quantity ?? 0;
             if (qty <= l.MinQty)
             {
-                var orderQty = Math.Max(l.MaxQty - qty, l.MinQty);
+                var orderQty = Math.Max(l.MaxQty - qty, l.MinQty > 0 ? l.MinQty : 1);
                 result.Add(new
                 {
+                    l.Id,
                     l.WarehouseId,
                     l.ProductId,
                     product = l.Product?.Name,
+                    barcode = l.Product?.Barcode,
                     qty,
-                    l.MinQty,
-                    l.MaxQty,
+                    minQty = l.MinQty,
+                    maxQty = l.MaxQty,
                     suggestedOrder = orderQty,
-                    l.PreferredSupplierId
+                    l.PreferredSupplierId,
+                    isLow = true
                 });
             }
         }
@@ -475,16 +480,52 @@ public class StockLimitService(AppDbContext db)
     }
 }
 
-public class ShippingService(AppDbContext db, IHttpClientFactory httpFactory, ILogger<ShippingService> log)
+public class ShippingService(AppDbContext db, IHttpClientFactory httpFactory, ILogger<ShippingService> log, SecretProtector secrets)
 {
     public async Task<IntegrationSettings> SettingsAsync()
     {
         var s = await db.IntegrationSettings.FirstOrDefaultAsync();
-        if (s is not null) return s;
-        s = new IntegrationSettings { UseMockIntegrations = true };
-        db.IntegrationSettings.Add(s);
-        await db.SaveChangesAsync();
-        return s;
+        if (s is null)
+        {
+            s = new IntegrationSettings { UseMockIntegrations = true };
+            db.IntegrationSettings.Add(s);
+            await db.SaveChangesAsync();
+            return s;
+        }
+        return DecryptSettings(s);
+    }
+
+    public IntegrationSettings DecryptSettings(IntegrationSettings s) => new()
+    {
+        Id = s.Id,
+        NovaPoshtaApiKey = secrets.Unprotect(s.NovaPoshtaApiKey) ?? s.NovaPoshtaApiKey,
+        NovaPoshtaSenderCity = s.NovaPoshtaSenderCity,
+        NovaPoshtaSenderWarehouse = s.NovaPoshtaSenderWarehouse,
+        UkrPoshtaToken = secrets.Unprotect(s.UkrPoshtaToken) ?? s.UkrPoshtaToken,
+        SmsProvider = s.SmsProvider,
+        SmsApiKey = secrets.Unprotect(s.SmsApiKey) ?? s.SmsApiKey,
+        PrivatToken = secrets.Unprotect(s.PrivatToken) ?? s.PrivatToken,
+        MonobankToken = secrets.Unprotect(s.MonobankToken) ?? s.MonobankToken,
+        UseMockIntegrations = s.UseMockIntegrations,
+        EmailFrom = s.EmailFrom
+    };
+
+    public void ProtectInto(IntegrationSettings target, IntegrationSettings input)
+    {
+        if (!string.IsNullOrEmpty(input.NovaPoshtaApiKey) && !input.NovaPoshtaApiKey.All(c => c == '*'))
+            target.NovaPoshtaApiKey = secrets.Protect(input.NovaPoshtaApiKey)!;
+        if (!string.IsNullOrEmpty(input.UkrPoshtaToken) && !input.UkrPoshtaToken.All(c => c == '*'))
+            target.UkrPoshtaToken = secrets.Protect(input.UkrPoshtaToken)!;
+        if (!string.IsNullOrEmpty(input.SmsApiKey) && !input.SmsApiKey.All(c => c == '*'))
+            target.SmsApiKey = secrets.Protect(input.SmsApiKey)!;
+        if (!string.IsNullOrEmpty(input.PrivatToken) && !input.PrivatToken.All(c => c == '*'))
+            target.PrivatToken = secrets.Protect(input.PrivatToken)!;
+        if (!string.IsNullOrEmpty(input.MonobankToken) && !input.MonobankToken.All(c => c == '*'))
+            target.MonobankToken = secrets.Protect(input.MonobankToken)!;
+        target.NovaPoshtaSenderCity = input.NovaPoshtaSenderCity;
+        target.NovaPoshtaSenderWarehouse = input.NovaPoshtaSenderWarehouse;
+        target.UseMockIntegrations = input.UseMockIntegrations;
+        target.EmailFrom = input.EmailFrom;
     }
 
     public async Task<Shipment> CreateTtnAsync(Shipment input)

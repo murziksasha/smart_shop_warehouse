@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using SoftForTorg.Server.Data;
 using SoftForTorg.Server.Domain;
+using SoftForTorg.Server.Hubs;
 using SoftForTorg.Shared;
 
 namespace SoftForTorg.Server.Services;
@@ -89,7 +90,8 @@ public class DocumentService(
     MarketingService marketing,
     PrroService prro,
     PeriodService periods,
-    SaleSerialService saleSerials)
+    SaleSerialService saleSerials,
+    IRealtimeNotifier realtime)
 {
     public async Task<DocumentDto> CreateAsync(CreateDocumentRequest request, Guid userId)
     {
@@ -235,7 +237,12 @@ public class DocumentService(
         return await GetAsync(doc.Id) ?? throw new InvalidOperationException("Документ не створено.");
     }
 
-    public async Task<DocumentDto> CreateReturnFromSaleAsync(Guid saleId, Guid userId, Guid? cashShiftId, List<DocumentLineInput>? partialLines = null)
+    public async Task<DocumentDto> CreateReturnFromSaleAsync(
+        Guid saleId,
+        Guid userId,
+        Guid? cashShiftId,
+        List<DocumentLineInput>? partialLines = null,
+        string? reason = null)
     {
         var sale = await db.Documents
             .Include(d => d.Lines).ThenInclude(l => l.Product)
@@ -248,6 +255,10 @@ public class DocumentService(
         var lines = partialLines ?? sale.Lines.Select(l => new DocumentLineInput(
             l.ProductId, l.Quantity, l.Price, l.PurchasePrice, l.DiscountPercent)).ToList();
 
+        var comment = $"Повернення по {sale.Number}";
+        if (!string.IsNullOrWhiteSpace(reason))
+            comment = $"{comment} · {reason.Trim()}";
+
         return await CreateAsync(new CreateDocumentRequest(
             DocumentType.CustomerReturn,
             sale.WarehouseId,
@@ -255,7 +266,7 @@ public class DocumentService(
             cashShiftId,
             sale.Id,
             null,
-            $"Повернення по {sale.Number}",
+            comment,
             lines,
             sale.PaidCash,
             sale.PaidCard,
@@ -372,6 +383,14 @@ public class DocumentService(
         }
 
         await audit.LogAsync(userId, "storno", "Document", doc.Id.ToString(), reason);
+        await realtime.NotifyStockChangedAsync(
+            doc.WarehouseId,
+            $"{doc.Type} {doc.Number} сторновано",
+            doc.TargetWarehouseId,
+            doc.Number,
+            (int)doc.Type,
+            "cancelled");
+        await realtime.NotifyDocumentAsync("cancelled", doc.Id, doc.Number, (int)DocumentStatus.Cancelled);
         return (await GetAsync(doc.Id))!;
     }
 
@@ -436,6 +455,14 @@ public class DocumentService(
         }
 
         await audit.LogAsync(userId, "post", "Document", doc.Id.ToString(), $"{doc.Type} {doc.Number}");
+        await realtime.NotifyStockChangedAsync(
+            doc.WarehouseId,
+            $"{doc.Type} {doc.Number} проведено",
+            doc.TargetWarehouseId,
+            doc.Number,
+            (int)doc.Type,
+            "posted");
+        await realtime.NotifyDocumentAsync("posted", doc.Id, doc.Number, (int)DocumentStatus.Posted);
         return await GetAsync(doc.Id) ?? throw new InvalidOperationException("Документ не знайдено після проведення.");
     }
 
@@ -453,6 +480,24 @@ public class DocumentService(
 
     public async Task<List<DocumentDto>> ListAsync(DocumentType? type, int take = 100)
     {
+        var q = BaseListQuery(type, null);
+        var items = await q.OrderByDescending(d => d.DocumentDate).Take(Math.Clamp(take, 1, 500)).ToListAsync();
+        return items.Select(Map).ToList();
+    }
+
+    /// <summary>Wave 29: server page for journal (skip/take/total + status). Wave 44: +q search.</summary>
+    public async Task<object> ListPageAsync(DocumentType? type, DocumentStatus? status, int skip, int take, string? search = null)
+    {
+        skip = Math.Max(0, skip);
+        take = Math.Clamp(take, 1, 100);
+        var q = BaseListQuery(type, status, search);
+        var total = await q.CountAsync();
+        var items = await q.OrderByDescending(d => d.DocumentDate).Skip(skip).Take(take).ToListAsync();
+        return new { items = items.Select(Map).ToList(), total, skip, take };
+    }
+
+    private IQueryable<Document> BaseListQuery(DocumentType? type, DocumentStatus? status, string? search = null)
+    {
         var q = db.Documents
             .Include(d => d.Lines).ThenInclude(l => l.Product)
             .Include(d => d.Partner)
@@ -463,9 +508,19 @@ public class DocumentService(
 
         if (type.HasValue)
             q = q.Where(d => d.Type == type);
-
-        var items = await q.OrderByDescending(d => d.DocumentDate).Take(take).ToListAsync();
-        return items.Select(Map).ToList();
+        if (status.HasValue)
+            q = q.Where(d => d.Status == status);
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = search.Trim();
+            q = q.Where(d =>
+                d.Number.Contains(term) ||
+                (d.FiscalFiscalNumber != null && d.FiscalFiscalNumber.Contains(term)) ||
+                (d.Comment != null && d.Comment.Contains(term)) ||
+                (d.Partner != null && d.Partner.Name.Contains(term)) ||
+                (d.RelatedDocument != null && d.RelatedDocument.Number.Contains(term)));
+        }
+        return q;
     }
 
     private static DocumentDto Map(Document d) => new(
