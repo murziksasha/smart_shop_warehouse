@@ -1,7 +1,11 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using SoftForTorg.Server.Auth;
+using SoftForTorg.Server.Data;
 using SoftForTorg.Server.Services;
+using SoftForTorg.Shared;
 
 namespace SoftForTorg.Server.Controllers;
 
@@ -10,14 +14,37 @@ public record CloseShiftRequest(decimal ClosingCash);
 
 [ApiController]
 [Authorize]
+[RequirePermission(Permissions.PosUse)]
 [Route("api/cash")]
-public class CashController(CashShiftService shifts, ReportService reports) : ControllerBase
+public class CashController(CashShiftService shifts, ReportService reports, AppDbContext db) : ControllerBase
 {
     [HttpGet("shift/open")]
     public async Task<ActionResult<CashShiftDto>> GetOpen([FromQuery] Guid accountingCenterId)
     {
         var shift = await shifts.GetOpenAsync(accountingCenterId);
         return shift is null ? NotFound(new { message = "Немає відкритої зміни" }) : Ok(shift);
+    }
+
+    /// <summary>Wave 42: list all open shifts (owner/admin dashboard).</summary>
+    [HttpGet("shifts/open")]
+    [RequirePermission(Permissions.PosUse, Permissions.ReportsView)]
+    public async Task<ActionResult> ListOpenShifts()
+    {
+        var items = await db.CashShifts.AsNoTracking()
+            .Where(s => s.IsOpen)
+            .OrderByDescending(s => s.OpenedAt)
+            .Select(s => new
+            {
+                s.Id,
+                s.AccountingCenterId,
+                centerName = s.AccountingCenter != null ? s.AccountingCenter.Name : null,
+                s.OpenedAt,
+                s.OpeningCash,
+                s.OpenedByUserId,
+                openedBy = s.OpenedByUser != null ? s.OpenedByUser.DisplayName : null
+            })
+            .ToListAsync();
+        return Ok(items);
     }
 
     [HttpPost("shift/open")]

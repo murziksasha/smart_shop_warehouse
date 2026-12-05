@@ -11,6 +11,8 @@ public class Company
     public string CurrencyCode { get; set; } = "UAH";
     public string CurrencySymbol { get; set; } = "₴";
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    /// <summary>Wave 18: first-run onboarding completed.</summary>
+    public bool OnboardingCompleted { get; set; }
 }
 
 public class AccountingCenter
@@ -55,6 +57,37 @@ public class User
     public AccountingCenter? DefaultAccountingCenter { get; set; }
     public bool IsActive { get; set; } = true;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    /// <summary>Wave 18: force password change (demo / admin flag).</summary>
+    public bool MustChangePassword { get; set; }
+    /// <summary>Wave 18: bump to invalidate all JWTs for this user.</summary>
+    public int TokenVersion { get; set; }
+    /// <summary>Wave 31: TOTP 2FA enabled.</summary>
+    public bool TotpEnabled { get; set; }
+    /// <summary>Wave 31: protected base32 secret (SecretProtector).</summary>
+    public string? TotpSecret { get; set; }
+    /// <summary>Wave 32: JSON array of BCrypt-hashed one-time recovery codes.</summary>
+    public string? TotpRecoveryHashesJson { get; set; }
+    /// <summary>Wave 37: last successful login (UTC).</summary>
+    public DateTime? LastLoginAt { get; set; }
+    public ICollection<WebAuthnCredential> WebAuthnCredentials { get; set; } = new List<WebAuthnCredential>();
+}
+
+/// <summary>Wave 33: WebAuthn / passkey credential.</summary>
+public class WebAuthnCredential
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid UserId { get; set; }
+    public User? User { get; set; }
+    /// <summary>Base64url credential id.</summary>
+    public string CredentialId { get; set; } = "";
+    /// <summary>Base64 public key (COSE / Fido2 format as stored by library).</summary>
+    public string PublicKey { get; set; } = "";
+    public long SignatureCounter { get; set; }
+    public string? CredType { get; set; }
+    public string? Nickname { get; set; }
+    public string? AaGuid { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime? LastUsedAt { get; set; }
 }
 
 public class ProductType
@@ -336,6 +369,11 @@ public class PrroSettings
     public string? CashierPin { get; set; }
     /// <summary>Хвиля 9: логін касира Checkbox (signin).</summary>
     public string? CashierLogin { get; set; }
+    /// <summary>
+    /// Хвиля 19: у Live mode при помилці фіскалізації відкотити продаж (не показувати «успіх»).
+    /// За замовчуванням true — безпечніше для бойового/sandbox.
+    /// </summary>
+    public bool BlockSaleOnFiscalFail { get; set; } = true;
 }
 
 public class FiscalReceipt

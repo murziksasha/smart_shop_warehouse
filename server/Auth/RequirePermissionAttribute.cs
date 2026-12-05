@@ -28,14 +28,15 @@ public sealed class RequirePermissionAttribute : Attribute, IAuthorizationFilter
             return;
         }
 
-        var perms = user.FindAll("perm").Select(c => c.Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        if (perms.Count == 0)
-        {
-            // legacy tokens without perms — allow
+        // Owner / admin roles always pass (role claim from JWT).
+        var role = user.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value
+                   ?? user.FindFirst("role")?.Value;
+        if (string.Equals(role, SoftForTorg.Shared.Roles.Owner, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(role, SoftForTorg.Shared.Roles.Admin, StringComparison.OrdinalIgnoreCase))
             return;
-        }
 
-        if (!Allowed.Any(p => perms.Contains(p)))
+        var perms = user.FindAll("perm").Select(c => c.Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (perms.Count == 0 || !Allowed.Any(p => perms.Contains(p)))
         {
             context.Result = new ObjectResult(new { message = $"Немає права: {string.Join(" | ", Allowed)}" })
             {

@@ -1,7 +1,9 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using SoftForTorg.Server.Auth;
 using SoftForTorg.Server.Services;
+using SoftForTorg.Shared;
 
 namespace SoftForTorg.Server.Controllers;
 
@@ -24,10 +26,12 @@ public class Wave17Controller(
     // —— Inventory variance / recount ——
 
     [HttpGet("inventory/preview")]
+    [RequirePermission(Permissions.DocumentsPost, Permissions.WarehouseView)]
     public async Task<ActionResult> InvPreview([FromQuery] Guid warehouseId, [FromQuery] bool onlyDiff = false) =>
         Ok(await inventory.PreviewAsync(warehouseId, onlyDiff));
 
     [HttpGet("inventory/report/{documentId:guid}")]
+    [RequirePermission(Permissions.DocumentsView, Permissions.WarehouseView)]
     public async Task<ActionResult> InvReport(Guid documentId)
     {
         try { return Ok(await inventory.ReportFromDocumentAsync(documentId)); }
@@ -35,10 +39,12 @@ public class Wave17Controller(
     }
 
     [HttpGet("inventory/last-report")]
+    [RequirePermission(Permissions.DocumentsView, Permissions.WarehouseView)]
     public async Task<ActionResult> InvLast([FromQuery] Guid warehouseId) =>
         Ok(await inventory.LastReportAsync(warehouseId));
 
     [HttpPost("inventory/recount")]
+    [RequirePermission(Permissions.DocumentsPost)]
     public async Task<ActionResult> InvRecount([FromBody] RecountIn input)
     {
         try
@@ -64,16 +70,19 @@ public class Wave17Controller(
     // —— Nova Poshta helpers ——
 
     [HttpGet("shipments/np/cities")]
+    [RequirePermission(Permissions.IntegrationsManage)]
     public async Task<ActionResult> NpCities([FromQuery] string? q) =>
         Ok(await shipping.SearchCitiesAsync(q ?? ""));
 
     [HttpGet("shipments/np/warehouses")]
+    [RequirePermission(Permissions.IntegrationsManage)]
     public async Task<ActionResult> NpWarehouses([FromQuery] string cityRef, [FromQuery] string? q = null) =>
         Ok(await shipping.SearchWarehousesAsync(cityRef, q));
 
     // —— Marketplace polish ——
 
     [HttpPost("marketplace/orders/bulk-import")]
+    [RequirePermission(Permissions.IntegrationsManage, Permissions.DocumentsPost)]
     public async Task<ActionResult> MpBulk([FromBody] BulkImportIn input)
     {
         try

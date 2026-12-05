@@ -245,6 +245,31 @@ public class NotificationService(AppDbContext db, StockLimitService limits)
     public async Task<List<AppNotification>> ListAsync(int take = 50) =>
         await db.Notifications.OrderByDescending(n => n.CreatedAt).Take(take).ToListAsync();
 
+    /// <summary>Wave 40: paged inbox.</summary>
+    public async Task<object> PageAsync(bool? unreadOnly, string? kind, int skip, int take)
+    {
+        skip = Math.Max(0, skip);
+        take = Math.Clamp(take, 1, 100);
+        var q = db.Notifications.AsNoTracking().AsQueryable();
+        if (unreadOnly == true) q = q.Where(n => !n.IsRead);
+        if (!string.IsNullOrWhiteSpace(kind)) q = q.Where(n => n.Kind == kind);
+        var total = await q.CountAsync();
+        var unread = await db.Notifications.CountAsync(n => !n.IsRead);
+        var items = await q.OrderByDescending(n => n.CreatedAt).Skip(skip).Take(take)
+            .Select(n => new
+            {
+                n.Id,
+                n.Kind,
+                n.Title,
+                n.Body,
+                n.Link,
+                n.IsRead,
+                n.CreatedAt
+            })
+            .ToListAsync();
+        return new { items, total, unread, skip, take };
+    }
+
     public async Task MarkReadAsync(Guid id)
     {
         var n = await db.Notifications.FindAsync(id);
@@ -258,6 +283,15 @@ public class NotificationService(AppDbContext db, StockLimitService limits)
         var list = await db.Notifications.Where(n => !n.IsRead).ToListAsync();
         foreach (var n in list) n.IsRead = true;
         await db.SaveChangesAsync();
+    }
+
+    public async Task<bool> DeleteAsync(Guid id)
+    {
+        var n = await db.Notifications.FindAsync(id);
+        if (n is null) return false;
+        db.Notifications.Remove(n);
+        await db.SaveChangesAsync();
+        return true;
     }
 
     public async Task RefreshLowStockAsync()
@@ -372,9 +406,14 @@ public class DashboardService(AppDbContext db, ReportService reports, StockLimit
     public async Task<object> SnapshotAsync()
     {
         var today = DateTime.UtcNow.Date;
+        var yesterday = today.AddDays(-1);
         var salesToday = await db.Documents
             .Where(d => d.Type == DocumentType.Sale && d.Status == DocumentStatus.Posted
                         && d.PostedAt >= today)
+            .ToListAsync();
+        var salesYesterday = await db.Documents
+            .Where(d => d.Type == DocumentType.Sale && d.Status == DocumentStatus.Posted
+                        && d.PostedAt >= yesterday && d.PostedAt < today)
             .ToListAsync();
         var balances = await db.StockBalances.AsNoTracking().ToListAsync();
         var stockValue = balances.Sum(b => b.Quantity * b.AvgPurchasePrice);
@@ -383,17 +422,26 @@ public class DashboardService(AppDbContext db, ReportService reports, StockLimit
         var openShifts = await db.CashShifts.CountAsync(s => s.IsOpen);
         var unread = await db.Notifications.CountAsync(n => !n.IsRead);
         var abc = await reports.AbcAnalysisAsync(today.AddDays(-30), today);
+        var byStore = await reports.SalesByStoreAsync(today, today);
+
+        var todaySum = salesToday.Sum(s => s.TotalAmount);
+        var ySum = salesYesterday.Sum(s => s.TotalAmount);
+        var deltaPct = ySum > 0 ? Math.Round((todaySum - ySum) / ySum * 100m, 1) : (decimal?)null;
 
         return new
         {
             salesTodayCount = salesToday.Count,
-            salesTodaySum = salesToday.Sum(s => s.TotalAmount),
+            salesTodaySum = todaySum,
+            salesYesterdayCount = salesYesterday.Count,
+            salesYesterdaySum = ySum,
+            salesDeltaPercent = deltaPct,
             stockValue,
             skuWithStock = sku,
             lowStockCount = low.Count,
             openShifts,
             unreadNotifications = unread,
-            topA = abc.Where(a => a.Class == "A").Take(5)
+            topA = abc.Where(a => a.Class == "A").Take(5),
+            salesByStore = byStore
         };
     }
 }

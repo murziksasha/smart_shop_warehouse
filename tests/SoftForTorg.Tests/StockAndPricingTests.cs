@@ -240,6 +240,58 @@ public class StockAndPricingTests
     }
 
     [Fact]
+    public async Task Live_fiscal_fail_blocks_sale_when_configured()
+    {
+        await using var db = CreateDb();
+        db.PrroSettings.Add(new PrroSettings
+        {
+            Enabled = true,
+            Provider = "Mock",
+            LiveMode = true,
+            BlockSaleOnFiscalFail = true,
+            AutoFiscalizeSales = true,
+        });
+        await db.SaveChangesAsync();
+
+        var prro = new PrroService(
+            db,
+            new IPrroProvider[] { new MockPrroProvider() },
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<PrroService>.Instance);
+
+        var fr = new FiscalReceipt
+        {
+            Status = FiscalStatus.Failed,
+            Error = "Checkbox: test fail",
+        };
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            prro.EnsureFiscalOkOrThrowAsync(fr, isReturn: false));
+        Assert.Contains("скасовано", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Fiscal_fail_allowed_when_not_live()
+    {
+        await using var db = CreateDb();
+        db.PrroSettings.Add(new PrroSettings
+        {
+            Enabled = true,
+            Provider = "Mock",
+            LiveMode = false,
+            BlockSaleOnFiscalFail = true,
+            AutoFiscalizeSales = true,
+        });
+        await db.SaveChangesAsync();
+
+        var prro = new PrroService(
+            db,
+            new IPrroProvider[] { new MockPrroProvider() },
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<PrroService>.Instance);
+
+        var fr = new FiscalReceipt { Status = FiscalStatus.Failed, Error = "x" };
+        await prro.EnsureFiscalOkOrThrowAsync(fr); // must not throw
+    }
+
+    [Fact]
     public async Task Avg_cost_weighted_on_receipt()
     {
         await using var db = CreateDb();

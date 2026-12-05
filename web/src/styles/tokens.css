@@ -1,0 +1,75 @@
+/* SoftForTorg design tokens — wave 20 UX */
+:root,
+:root[data-theme='dark'] {
+  --bg: #0f1419;
+  --bg-elevated: #1a2332;
+  --bg-hover: #243044;
+  --surface-1: #0f1419;
+  --surface-2: #1a2332;
+  --surface-3: #243044;
+  --border: #2d3a4f;
+  --text: #e8eef7;
+  --text-muted: #8b9bb4;
+  --primary: #3b82f6;
+  --primary-hover: #2563eb;
+  --accent: #06b6d4;
+  --accent-hover: #0891b2;
+  --success: #22c55e;
+  --danger: #ef4444;
+  --warning: #f59e0b;
+  --info: #38bdf8;
+  --focus-ring: rgba(59, 130, 246, 0.35);
+  --radius-sm: 6px;
+  --radius: 10px;
+  --radius-lg: 16px;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.2);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.28);
+  --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.4);
+  --font: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-mono: ui-monospace, 'Cascadia Code', 'Segoe UI Mono', monospace;
+  --sidebar-w: 248px;
+  --sidebar-rail: 64px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --touch-min: 44px;
+  --brand-accent: var(--primary);
+  --z-modal: 200;
+  --z-drawer: 180;
+  --z-toast: 300;
+  --z-bottom-nav: 45;
+}
+
+:root[data-theme='light'] {
+  --bg: #f4f6fa;
+  --bg-elevated: #ffffff;
+  --bg-hover: #e8eef7;
+  --surface-1: #f4f6fa;
+  --surface-2: #ffffff;
+  --surface-3: #e8eef7;
+  --border: #d0d7e2;
+  --text: #1a2332;
+  --text-muted: #5a6a80;
+  --primary: #2563eb;
+  --primary-hover: #1d4ed8;
+  --accent: #0891b2;
+  --accent-hover: #0e7490;
+  --success: #16a34a;
+  --danger: #dc2626;
+  --warning: #d97706;
+  --info: #0284c7;
+  --focus-ring: rgba(37, 99, 235, 0.28);
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+  --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.1);
+  --shadow-lg: 0 24px 60px rgba(15, 23, 42, 0.16);
+}
+
+/* Brand accent override from company settings */
+:root[data-brand-accent] {
+  --primary: var(--brand-accent);
+  --primary-hover: color-mix(in srgb, var(--brand-accent) 85%, black);
+  --focus-ring: color-mix(in srgb, var(--brand-accent) 35%, transparent);
+}

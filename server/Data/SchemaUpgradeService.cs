@@ -14,7 +14,7 @@ public class SchemaUpgradeService(
     ILogger<SchemaUpgradeService> log,
     IServiceProvider services)
 {
-    public const string TargetVersion = "17";
+    public const string TargetVersion = "23";
 
     public async Task UpgradeAsync()
     {
@@ -154,6 +154,42 @@ public class SchemaUpgradeService(
 
         // Wave 17
         await AddColumnIfMissingSqliteAsync("DocumentLines", "BookQuantity", "TEXT NULL");
+
+        // Wave 19 pilot fiscal
+        await AddColumnIfMissingSqliteAsync("PrroSettings", "BlockSaleOnFiscalFail", "INTEGER NOT NULL DEFAULT 1");
+
+        // Wave 18 security
+        await AddColumnIfMissingSqliteAsync("Users", "MustChangePassword", "INTEGER NOT NULL DEFAULT 0");
+        await AddColumnIfMissingSqliteAsync("Users", "TokenVersion", "INTEGER NOT NULL DEFAULT 0");
+        await AddColumnIfMissingSqliteAsync("Companies", "OnboardingCompleted", "INTEGER NOT NULL DEFAULT 0");
+
+        // Wave 31 TOTP 2FA
+        await AddColumnIfMissingSqliteAsync("Users", "TotpEnabled", "INTEGER NOT NULL DEFAULT 0");
+        await AddColumnIfMissingSqliteAsync("Users", "TotpSecret", "TEXT NULL");
+        // Wave 32 recovery codes
+        await AddColumnIfMissingSqliteAsync("Users", "TotpRecoveryHashesJson", "TEXT NULL");
+
+        // Wave 33 WebAuthn
+        await ExecIgnoreAsync("""
+            CREATE TABLE IF NOT EXISTS "WebAuthnCredentials" (
+                "Id" TEXT NOT NULL CONSTRAINT "PK_WebAuthnCredentials" PRIMARY KEY,
+                "UserId" TEXT NOT NULL,
+                "CredentialId" TEXT NOT NULL,
+                "PublicKey" TEXT NOT NULL,
+                "SignatureCounter" INTEGER NOT NULL DEFAULT 0,
+                "CredType" TEXT NULL,
+                "Nickname" TEXT NULL,
+                "AaGuid" TEXT NULL,
+                "CreatedAt" TEXT NOT NULL,
+                "LastUsedAt" TEXT NULL,
+                FOREIGN KEY ("UserId") REFERENCES "Users" ("Id") ON DELETE CASCADE
+            );
+            """);
+        await ExecIgnoreAsync("""CREATE UNIQUE INDEX IF NOT EXISTS "IX_WebAuthnCredentials_CredentialId" ON "WebAuthnCredentials" ("CredentialId");""");
+        await ExecIgnoreAsync("""CREATE INDEX IF NOT EXISTS "IX_WebAuthnCredentials_UserId" ON "WebAuthnCredentials" ("UserId");""");
+
+        // Wave 37 sessions
+        await AddColumnIfMissingSqliteAsync("Users", "LastLoginAt", "TEXT NULL");
     }
 
     private async Task UpgradePostgresAsync()
@@ -249,6 +285,43 @@ public class SchemaUpgradeService(
 
         // Wave 17
         await AddColumnIfMissingPostgresAsync("DocumentLines", "BookQuantity", "numeric NULL");
+
+        // Wave 19 pilot fiscal
+        await AddColumnIfMissingPostgresAsync("PrroSettings", "BlockSaleOnFiscalFail", "boolean NOT NULL DEFAULT true");
+
+        // Wave 18 security
+        await AddColumnIfMissingPostgresAsync("Users", "MustChangePassword", "boolean NOT NULL DEFAULT false");
+        await AddColumnIfMissingPostgresAsync("Users", "TokenVersion", "integer NOT NULL DEFAULT 0");
+        await AddColumnIfMissingPostgresAsync("Companies", "OnboardingCompleted", "boolean NOT NULL DEFAULT false");
+
+        // Wave 31 TOTP 2FA
+        await AddColumnIfMissingPostgresAsync("Users", "TotpEnabled", "boolean NOT NULL DEFAULT false");
+        await AddColumnIfMissingPostgresAsync("Users", "TotpSecret", "text NULL");
+        // Wave 32 recovery codes
+        await AddColumnIfMissingPostgresAsync("Users", "TotpRecoveryHashesJson", "text NULL");
+
+        // Wave 33 WebAuthn
+        await ExecIgnoreAsync("""
+            CREATE TABLE IF NOT EXISTS "WebAuthnCredentials" (
+                "Id" uuid NOT NULL,
+                "UserId" uuid NOT NULL,
+                "CredentialId" character varying(512) NOT NULL,
+                "PublicKey" text NOT NULL,
+                "SignatureCounter" bigint NOT NULL DEFAULT 0,
+                "CredType" character varying(64) NULL,
+                "Nickname" character varying(128) NULL,
+                "AaGuid" character varying(64) NULL,
+                "CreatedAt" timestamp with time zone NOT NULL,
+                "LastUsedAt" timestamp with time zone NULL,
+                CONSTRAINT "PK_WebAuthnCredentials" PRIMARY KEY ("Id"),
+                CONSTRAINT "FK_WebAuthnCredentials_Users_UserId" FOREIGN KEY ("UserId") REFERENCES "Users" ("Id") ON DELETE CASCADE
+            );
+            """);
+        await ExecIgnoreAsync("""CREATE UNIQUE INDEX IF NOT EXISTS "IX_WebAuthnCredentials_CredentialId" ON "WebAuthnCredentials" ("CredentialId");""");
+        await ExecIgnoreAsync("""CREATE INDEX IF NOT EXISTS "IX_WebAuthnCredentials_UserId" ON "WebAuthnCredentials" ("UserId");""");
+
+        // Wave 37 sessions
+        await AddColumnIfMissingPostgresAsync("Users", "LastLoginAt", "timestamp with time zone NULL");
     }
 
     private async Task AddColumnIfMissingSqliteAsync(string table, string column, string typeSql)

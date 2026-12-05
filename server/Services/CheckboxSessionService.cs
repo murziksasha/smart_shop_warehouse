@@ -55,7 +55,7 @@ public class CheckboxSessionService(IHttpClientFactory httpFactory, ILogger<Chec
             if (!res.IsSuccessStatusCode)
             {
                 log.LogWarning("Checkbox signin {Status}: {Body}", (int)res.StatusCode, raw);
-                return (false, null, $"Sign-in {(int)res.StatusCode}: {Truncate(raw, 240)}", raw);
+                return (false, null, MapFriendlyError("signin", (int)res.StatusCode, raw), raw);
             }
 
             using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(raw) ? "{}" : raw);
@@ -111,7 +111,7 @@ public class CheckboxSessionService(IHttpClientFactory httpFactory, ILogger<Chec
             using var getRes = await client.SendAsync(get, ct);
             var getBody = await getRes.Content.ReadAsStringAsync(ct);
             if (!getRes.IsSuccessStatusCode)
-                return (false, "error", null, getBody, $"HTTP {(int)getRes.StatusCode}");
+                return (false, "error", null, getBody, MapFriendlyError("shift-status", (int)getRes.StatusCode, getBody));
 
             string? shiftId = null;
             var status = "CLOSED";
@@ -176,7 +176,7 @@ public class CheckboxSessionService(IHttpClientFactory httpFactory, ILogger<Chec
                 var softOk = openRes.StatusCode is System.Net.HttpStatusCode.Conflict
                     || openBody.Contains("already", StringComparison.OrdinalIgnoreCase)
                     || openBody.Contains("OPENED", StringComparison.OrdinalIgnoreCase);
-                return (softOk, openBody, softOk ? null : $"Не вдалося відкрити зміну Checkbox: HTTP {(int)openRes.StatusCode}. {Truncate(openBody, 180)}");
+                return (softOk, openBody, softOk ? null : MapFriendlyError("shift-open", (int)openRes.StatusCode, openBody));
             }
             return (true, openBody, null);
         }
@@ -216,14 +216,79 @@ public class CheckboxSessionService(IHttpClientFactory httpFactory, ILogger<Chec
             if (!res.IsSuccessStatusCode)
             {
                 log.LogWarning("Checkbox close shift {Status}: {Body}", (int)res.StatusCode, body);
-                return (false, body, $"Закриття зміни: HTTP {(int)res.StatusCode}. {Truncate(body, 180)}");
+                return (false, body, MapFriendlyError("shift-close", (int)res.StatusCode, body));
             }
             return (true, body, null);
         }
         catch (Exception ex)
         {
-            return (false, null, ex.Message);
+            return (false, null, MapFriendlyError("shift-close", 0, ex.Message));
         }
+    }
+
+    /// <summary>Хвиля 18: зрозумілі українські підказки замість сирого HTTP body.</summary>
+    public static string MapFriendlyError(string step, int status, string? body)
+    {
+        var raw = body ?? "";
+        var lower = raw.ToLowerInvariant();
+
+        if (status == 401 || lower.Contains("unauthorized") || lower.Contains("invalid credentials")
+            || lower.Contains("wrong password") || lower.Contains("authentication"))
+            return "Checkbox: невірний логін/PIN касира або license key. Перевірте Налаштування → пРРО.";
+
+        if (status == 403 || lower.Contains("forbidden") || lower.Contains("license"))
+            return "Checkbox: немає доступу (ліцензія/каса). Перевірте license key і чи каса активна в кабінеті Checkbox.";
+
+        if (status == 404)
+            return "Checkbox: endpoint не знайдено. Перевірте API base URL (sandbox vs prod).";
+
+        if (status == 409 || lower.Contains("already open") || lower.Contains("already opened"))
+            return "Checkbox: зміна вже відкрита — можна продовжувати продажі.";
+
+        if (status == 422 || lower.Contains("shift is not opened") || lower.Contains("no opened shift")
+            || lower.Contains("shift closed"))
+            return "Checkbox: фіскальна зміна закрита. Відкрийте зміну Checkbox перед продажем.";
+
+        if (status >= 500 || lower.Contains("timeout") || lower.Contains("temporarily"))
+            return "Checkbox: сервіс тимчасово недоступний. Спробуйте ще раз через хвилину; продаж можна відкласти (F9).";
+
+        var stepUa = step switch
+        {
+            "signin" => "вхід касира",
+            "shift-status" => "статус зміни",
+            "shift-open" => "відкриття зміни",
+            "shift-close" => "закриття зміни",
+            "sell" => "фіскалізація продажу",
+            "return" => "фіскалізація повернення",
+            _ => step
+        };
+
+        if (status > 0)
+            return $"Checkbox ({stepUa}): помилка HTTP {status}. {Truncate(StripJsonNoise(raw), 160)}";
+        return $"Checkbox ({stepUa}): {Truncate(StripJsonNoise(raw), 200)}";
+    }
+
+    private static string StripJsonNoise(string s)
+    {
+        if (string.IsNullOrWhiteSpace(s)) return "";
+        // Prefer message field if present
+        try
+        {
+            using var doc = JsonDocument.Parse(s);
+            var root = doc.RootElement;
+            if (root.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String)
+                return m.GetString() ?? s;
+            if (root.TryGetProperty("detail", out var d) && d.ValueKind == JsonValueKind.String)
+                return d.GetString() ?? s;
+            if (root.TryGetProperty("error", out var e))
+            {
+                if (e.ValueKind == JsonValueKind.String) return e.GetString() ?? s;
+                if (e.ValueKind == JsonValueKind.Object && e.TryGetProperty("message", out var em))
+                    return em.GetString() ?? s;
+            }
+        }
+        catch { /* not json */ }
+        return s.Replace("\r", " ").Replace("\n", " ").Trim();
     }
 
     private static string Truncate(string s, int n) => s.Length <= n ? s : s[..n] + "…";

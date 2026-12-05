@@ -7,7 +7,7 @@ namespace SoftForTorg.Server.Data;
 
 public static class DbSeeder
 {
-    public const string SchemaVersion = "16";
+    public const string SchemaVersion = "23";
 
     public static async Task SeedAsync(AppDbContext db)
     {
@@ -102,7 +102,8 @@ public static class DbSeeder
             DisplayName = "Адміністратор",
             PasswordHash = BCrypt.Net.BCrypt.HashPassword("admin"),
             RoleId = ownerRole.Id,
-            DefaultAccountingCenterId = store.Id
+            DefaultAccountingCenterId = store.Id,
+            MustChangePassword = true
         });
         db.Users.Add(new User
         {
@@ -110,7 +111,8 @@ public static class DbSeeder
             DisplayName = "Касир",
             PasswordHash = BCrypt.Net.BCrypt.HashPassword("cashier"),
             RoleId = cashierRole.Id,
-            DefaultAccountingCenterId = store.Id
+            DefaultAccountingCenterId = store.Id,
+            MustChangePassword = true
         });
 
         var typeClothes = new ProductType { Name = "Одяг" };
@@ -162,12 +164,13 @@ public static class DbSeeder
             WholesalePrice = 420,
             Unit = "шт"
         };
+        // Wave 45: barcode prefix "2"+PLU so scale EAN (2+PLU+grams) resolves to this product
         var sugar = new Product
         {
             ProductTypeId = typeFood.Id,
             Name = "Цукор ваговий",
-            Article = "SUG-W",
-            Barcode = "4820000000005",
+            Article = "00005",
+            Barcode = "2000050000009", // prefix 200005… matches scale productKey "200005"
             PurchasePrice = 25,
             RetailPrice = 38,
             Unit = "кг",

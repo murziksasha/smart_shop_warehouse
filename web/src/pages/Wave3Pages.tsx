@@ -727,51 +727,169 @@ export function StockLimitsPage() {
   const [limits, setLimits] = useState<any[]>([])
   const [wh, setWh] = useState<Warehouse[]>([])
   const [products, setProducts] = useState<Product[]>([])
-  const [form, setForm] = useState({ warehouseId: '', productId: '', minQty: 5, maxQty: 50, preferredSupplierId: '' as string })
+  const [suppliers, setSuppliers] = useState<Partner[]>([])
+  const [form, setForm] = useState({
+    warehouseId: '',
+    productId: '',
+    minQty: 5,
+    maxQty: 50,
+    preferredSupplierId: '' as string,
+  })
   const [msg, setMsg] = useState('')
+  const [err, setErr] = useState('')
 
   async function load() {
-    setLow(await api('/api/stock-limits/low'))
-    setLimits(await api('/api/stock-limits'))
+    setLow(await api(`/api/stock-limits/low?warehouseId=${form.warehouseId || ''}`))
+    setLimits(await api(`/api/stock-limits?warehouseId=${form.warehouseId || ''}`))
   }
   useEffect(() => {
-    Promise.all([api<Warehouse[]>('/api/warehouse/warehouses'), api<Product[]>('/api/products'), api<Partner[]>('/api/partners?kind=2')])
-      .then(([w, p, s]) => {
-        setWh(w); setProducts(p)
-        setForm((f) => ({ ...f, warehouseId: w[0]?.id || '', productId: p[0]?.id || '', preferredSupplierId: s[0]?.id || '' }))
-      })
-    load()
+    Promise.all([
+      api<Warehouse[]>('/api/warehouse/warehouses'),
+      api<Product[]>('/api/products'),
+      api<Partner[]>('/api/partners?kind=2'),
+    ]).then(([w, p, s]) => {
+      setWh(w)
+      setProducts(p)
+      setSuppliers(s)
+      setForm((f) => ({
+        ...f,
+        warehouseId: w[0]?.id || '',
+        productId: p[0]?.id || '',
+        preferredSupplierId: s[0]?.id || '',
+      }))
+    })
   }, [])
+
+  useEffect(() => {
+    if (form.warehouseId) void load().catch((e) => setErr(e.message))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [form.warehouseId])
 
   return (
     <div>
       <h1 className="page-title">Мін. залишки / автозамовлення</h1>
-      <form className="card" onSubmit={async (e) => {
-        e.preventDefault()
-        await api('/api/stock-limits', { method: 'POST', body: JSON.stringify({ ...form, preferredSupplierId: form.preferredSupplierId || null }) })
-        await load()
-      }}>
+      <p className="page-sub">
+        Ліміти також редагуються inline на сторінці <a href="/warehouse">Склад</a> (колонки Мін./Макс.)
+      </p>
+      {err && <div className="error-box">{err}</div>}
+      <form
+        className="card"
+        onSubmit={async (e) => {
+          e.preventDefault()
+          setMsg('')
+          try {
+            await api('/api/stock-limits', {
+              method: 'PATCH',
+              body: JSON.stringify({
+                warehouseId: form.warehouseId,
+                productId: form.productId,
+                minQty: form.minQty,
+                maxQty: form.maxQty,
+                preferredSupplierId: form.preferredSupplierId || null,
+              }),
+            })
+            setMsg('Ліміт збережено')
+            await load()
+          } catch (ex) {
+            setErr((ex as Error).message)
+          }
+        }}
+      >
         <div className="grid-2">
-          <select value={form.warehouseId} onChange={(e) => setForm({ ...form, warehouseId: e.target.value })}>{wh.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}</select>
-          <select value={form.productId} onChange={(e) => setForm({ ...form, productId: e.target.value })}>{products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
-          <input type="number" value={form.minQty} onChange={(e) => setForm({ ...form, minQty: Number(e.target.value) })} />
-          <input type="number" value={form.maxQty} onChange={(e) => setForm({ ...form, maxQty: Number(e.target.value) })} />
+          <select
+            value={form.warehouseId}
+            onChange={(e) => setForm({ ...form, warehouseId: e.target.value })}
+          >
+            {wh.map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.name}
+              </option>
+            ))}
+          </select>
+          <select
+            value={form.productId}
+            onChange={(e) => setForm({ ...form, productId: e.target.value })}
+          >
+            {products.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+          <label className="field">
+            <span className="muted">Мін.</span>
+            <input
+              type="number"
+              min={0}
+              value={form.minQty}
+              onChange={(e) => setForm({ ...form, minQty: Number(e.target.value) })}
+            />
+          </label>
+          <label className="field">
+            <span className="muted">Макс.</span>
+            <input
+              type="number"
+              min={0}
+              value={form.maxQty}
+              onChange={(e) => setForm({ ...form, maxQty: Number(e.target.value) })}
+            />
+          </label>
+          <select
+            value={form.preferredSupplierId}
+            onChange={(e) => setForm({ ...form, preferredSupplierId: e.target.value })}
+          >
+            <option value="">Постачальник —</option>
+            {suppliers.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+          </select>
         </div>
-        <button className="btn btn-primary" type="submit" style={{ marginTop: 8 }}>Зберегти ліміт</button>
+        <button className="btn btn-primary" type="submit" style={{ marginTop: 8 }}>
+          Зберегти ліміт
+        </button>
       </form>
       <div className="toolbar" style={{ marginTop: 12 }}>
-        <button className="btn btn-success" type="button" onClick={async () => {
-          try {
-            const d = await api<Doc>('/api/stock-limits/auto-order', { method: 'POST', body: JSON.stringify({ warehouseId: form.warehouseId, supplierId: form.preferredSupplierId }) })
-            setMsg(`Замовлення ${d.number}`)
-          } catch (e) { setMsg((e as Error).message) }
-        }}>Створити автозамовлення</button>
+        <button
+          className="btn btn-success"
+          type="button"
+          onClick={async () => {
+            try {
+              const d = await api<Doc>('/api/stock-limits/auto-order', {
+                method: 'POST',
+                body: JSON.stringify({
+                  warehouseId: form.warehouseId,
+                  supplierId: form.preferredSupplierId,
+                }),
+              })
+              setMsg(`Замовлення ${d.number}`)
+            } catch (e) {
+              setMsg((e as Error).message)
+            }
+          }}
+        >
+          Створити автозамовлення
+        </button>
       </div>
-      {msg && <p>{msg}</p>}
+      {msg && <p className="muted">{msg}</p>}
       <h3>Нижче мінімуму</h3>
-      <ul>{low.map((l, i) => <li key={i}>{l.product}: {l.qty} (мін {l.minQty}) → замовити {l.suggestedOrder}</li>)}</ul>
+      <ul>
+        {low.map((l, i) => (
+          <li key={i}>
+            {l.product}: {l.qty} (мін {l.minQty}) → замовити {l.suggestedOrder}
+          </li>
+        ))}
+      </ul>
+      {!low.length && <p className="muted">Немає позицій нижче мінімуму</p>}
       <h3>Усі ліміти</h3>
-      <ul>{limits.map((l) => <li key={l.id}>{l.product?.name}: {l.minQty}–{l.maxQty}</li>)}</ul>
+      <ul>
+        {limits.map((l) => (
+          <li key={l.id}>
+            {l.product?.name}: {l.minQty}–{l.maxQty}
+          </li>
+        ))}
+      </ul>
     </div>
   )
 }
@@ -898,9 +1016,53 @@ export function MobileInventoryPage() {
   const [msg, setMsg] = useState('')
   const [err, setErr] = useState('')
   const [online, setOnline] = useState(navigator.onLine)
+  const [queueLen, setQueueLen] = useState(() => {
+    try {
+      return (JSON.parse(localStorage.getItem('sft_inv_queue') || '[]') as unknown[]).length
+    } catch {
+      return 0
+    }
+  })
+
+  function refreshQueueLen() {
+    try {
+      setQueueLen((JSON.parse(localStorage.getItem('sft_inv_queue') || '[]') as unknown[]).length)
+    } catch {
+      setQueueLen(0)
+    }
+  }
 
   useEffect(() => {
-    const on = () => setOnline(true)
+    const on = () => {
+      setOnline(true)
+      // Wave 40: auto-flush offline inventory queue
+      void (async () => {
+        try {
+          const queue = JSON.parse(localStorage.getItem('sft_inv_queue') || '[]') as unknown[]
+          if (!queue.length) return
+          let ok = 0
+          const rest: unknown[] = []
+          for (const item of queue) {
+            try {
+              const res = await api<any>('/api/inventory/offline-sync', {
+                method: 'POST',
+                body: JSON.stringify(item),
+              })
+              if (res.status === 'posted' || res.dedup) ok++
+              else rest.push(item)
+            } catch {
+              rest.push(item)
+            }
+          }
+          if (rest.length) localStorage.setItem('sft_inv_queue', JSON.stringify(rest))
+          else localStorage.removeItem('sft_inv_queue')
+          refreshQueueLen()
+          if (ok > 0) setMsg(`Авто-синхрон інвенту: ${ok}`)
+        } catch {
+          /* ignore */
+        }
+      })()
+    }
     const off = () => setOnline(false)
     window.addEventListener('online', on)
     window.addEventListener('offline', off)
@@ -940,6 +1102,7 @@ export function MobileInventoryPage() {
 
   async function onScan(e: FormEvent) {
     e.preventDefault()
+    setErr('')
     try {
       const p = await api<Product>(`/api/products/by-barcode/${encodeURIComponent(scan.trim())}`)
       setLines((prev) => {
@@ -953,8 +1116,12 @@ export function MobileInventoryPage() {
       })
       setScan('')
       setMsg(`+1 ${p.name}`)
+      try {
+        navigator.vibrate?.(15)
+      } catch {
+        /* ignore */
+      }
     } catch {
-      // offline: treat barcode as temporary id if not found
       setErr(navigator.onLine ? 'Товар не знайдено' : 'Офлайн: спочатку завантажте каталог online')
     }
   }
@@ -983,6 +1150,7 @@ export function MobileInventoryPage() {
       const queue = JSON.parse(localStorage.getItem('sft_inv_queue') || '[]')
       queue.push(payload)
       localStorage.setItem('sft_inv_queue', JSON.stringify(queue))
+      refreshQueueLen()
       setMsg('Збережено локально (офлайн). Синхронізується при online.')
     }
   }
@@ -994,43 +1162,125 @@ export function MobileInventoryPage() {
       return
     }
     let ok = 0
+    const rest: any[] = []
     for (const item of queue) {
       try {
         const res = await api<any>('/api/inventory/offline-sync', { method: 'POST', body: JSON.stringify(item) })
         if (res.status === 'posted' || res.dedup) ok++
-      } catch { /* keep */ }
+        else rest.push(item)
+      } catch {
+        rest.push(item)
+      }
     }
-    if (ok === queue.length) localStorage.removeItem('sft_inv_queue')
-    setMsg(`Синхронізовано ${ok}/${queue.length}`)
+    if (rest.length) localStorage.setItem('sft_inv_queue', JSON.stringify(rest))
+    else localStorage.removeItem('sft_inv_queue')
+    refreshQueueLen()
+    setMsg(`Синхронізовано ${ok}/${queue.length}${rest.length ? ` · лишилось ${rest.length}` : ''}`)
   }
 
+  const diffCount = lines.filter((l) => l.fact !== l.book).length
+
   return (
-    <div style={{ maxWidth: 480, margin: '0 auto', padding: 12 }}>
-      <h1 className="page-title">Мобільна інвентаризація</h1>
-      <p className="page-sub">PWA · {online ? 'online' : 'OFFLINE'} · localStorage queue</p>
-      {err && <div className="error-box">{err}</div>}
-      {msg && <div className="pos-msg">{msg}</div>}
-      <select value={wid} onChange={(e) => setWid(e.target.value)} style={{ width: '100%', marginBottom: 8 }}>
-        {wh.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+    <div className="mobile-inv" data-testid="mobile-inventory" style={{ maxWidth: 520, margin: '0 auto', padding: 12, paddingBottom: 96 }}>
+      <div className="page-header" data-testid="page-header">
+        <h1 className="page-title">Моб. інвентаризація</h1>
+        <p className="page-sub">
+          PWA 2.0 · {online ? '● online' : '○ OFFLINE'}
+          {queueLen > 0 ? ` · черга ${queueLen}` : ''} · {lines.length} поз.
+          {diffCount > 0 ? ` · Δ ${diffCount}` : ''}
+        </p>
+      </div>
+      {!online && (
+        <div className="pos-offline-banner" role="status" style={{ marginBottom: 8 }}>
+          <strong>Офлайн</strong>
+          <span>Рядки в localStorage · синхрон при online</span>
+        </div>
+      )}
+      {err && <div className="error-box" role="alert">{err}</div>}
+      {msg && <div className="pos-msg" aria-live="polite">{msg}</div>}
+      <select
+        value={wid}
+        onChange={(e) => setWid(e.target.value)}
+        style={{ width: '100%', marginBottom: 8, minHeight: 44 }}
+        data-testid="mobile-inv-warehouse"
+      >
+        {wh.map((w) => (
+          <option key={w.id} value={w.id}>
+            {w.name}
+          </option>
+        ))}
       </select>
       <form onSubmit={onScan} className="pos-scan">
-        <input value={scan} onChange={(e) => setScan(e.target.value)} placeholder="Штрихкод" autoFocus style={{ flex: 1 }} />
-        <button className="btn btn-primary" type="submit">+</button>
+        <input
+          value={scan}
+          onChange={(e) => setScan(e.target.value)}
+          placeholder="Скан штрихкоду…"
+          autoFocus
+          data-testid="mobile-inv-scan"
+          style={{ flex: 1, fontSize: '1.25rem', minHeight: 48, padding: '0.75rem' }}
+        />
+        <button className="btn btn-primary btn-lg" type="submit" style={{ minHeight: 48 }}>
+          +
+        </button>
       </form>
-      <div className="card" style={{ padding: 0, marginTop: 12 }}>
-        <table>
-          <thead><tr><th>Товар</th><th>Облік</th><th>Факт</th></tr></thead>
-          <tbody>{lines.map((l) => (
-            <tr key={l.productId}>
-              <td>{l.name}</td>
-              <td>{l.book}</td>
-              <td><input type="number" style={{ width: 70 }} value={l.fact} onChange={(e) => setLines((prev) => prev.map((x) => x.productId === l.productId ? { ...x, fact: Number(e.target.value) } : x))} /></td>
-            </tr>
-          ))}</tbody>
-        </table>
+      <div className="card" style={{ padding: 0, marginTop: 12, maxHeight: '50vh', overflow: 'auto' }}>
+        {lines.length === 0 ? (
+          <div className="empty">Відскануйте товар для початку</div>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th>Товар</th>
+                <th className="money">Облік</th>
+                <th className="money">Факт</th>
+              </tr>
+            </thead>
+            <tbody>
+              {lines.map((l) => (
+                <tr key={l.productId} style={l.fact !== l.book ? { background: 'rgba(245,158,11,0.12)' } : undefined}>
+                  <td>{l.name}</td>
+                  <td className="money">{l.book}</td>
+                  <td>
+                    <input
+                      type="number"
+                      className="money"
+                      style={{ width: 72, minHeight: 40 }}
+                      value={l.fact}
+                      onChange={(e) =>
+                        setLines((prev) =>
+                          prev.map((x) =>
+                            x.productId === l.productId ? { ...x, fact: Number(e.target.value) } : x,
+                          ),
+                        )
+                      }
+                    />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </div>
-      <button className="btn btn-success btn-lg" type="button" style={{ width: '100%', marginTop: 12 }} onClick={postInventory}>Провести / зберегти</button>
-      <button className="btn btn-ghost" type="button" style={{ width: '100%', marginTop: 8 }} onClick={flushQueue}>Синхронізувати offline-чергу</button>
+      <div style={{ position: 'sticky', bottom: 64, marginTop: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <button
+          className="btn btn-success btn-xl"
+          type="button"
+          style={{ width: '100%' }}
+          onClick={postInventory}
+          data-testid="mobile-inv-post"
+        >
+          Провести / зберегти
+        </button>
+        <button
+          className="btn btn-ghost"
+          type="button"
+          style={{ width: '100%' }}
+          data-testid="mobile-inv-flush"
+          onClick={() => void flushQueue()}
+        >
+          Offline-черга {queueLen > 0 ? `(${queueLen})` : ''} · синхрон
+        </button>
+      </div>
     </div>
   )
 }

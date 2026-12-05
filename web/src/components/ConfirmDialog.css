@@ -1,0 +1,7 @@
+.confirm-backdrop {
+  z-index: 300;
+}
+
+.confirm-card {
+  width: min(400px, 100%);
+}
