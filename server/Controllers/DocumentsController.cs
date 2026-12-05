@@ -2,25 +2,35 @@ using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using SoftForTorg.Server.Auth;
-using SoftForTorg.Server.Hubs;
 using SoftForTorg.Server.Services;
 using SoftForTorg.Shared;
 
 namespace SoftForTorg.Server.Controllers;
 
-public record ReturnFromSaleRequest(Guid? CashShiftId, List<DocumentLineInput>? Lines);
+public record ReturnFromSaleRequest(Guid? CashShiftId, List<DocumentLineInput>? Lines, string? Reason = null);
 public record ShipInvoiceRequest(List<DocumentLineInput>? Lines);
 public record PayInvoiceRequest(decimal PaidCash, decimal PaidCard);
 
 [ApiController]
 [Authorize]
 [Route("api/documents")]
-public class DocumentsController(DocumentService documents, IRealtimeNotifier realtime) : ControllerBase
+public class DocumentsController(DocumentService documents) : ControllerBase
 {
     [HttpGet]
     [RequirePermission(Permissions.DocumentsView, Permissions.PosUse)]
     public async Task<ActionResult<List<DocumentDto>>> List([FromQuery] DocumentType? type, [FromQuery] int take = 100)
         => Ok(await documents.ListAsync(type, take));
+
+    /// <summary>Wave 29: paged journal.</summary>
+    [HttpGet("page")]
+    [RequirePermission(Permissions.DocumentsView, Permissions.PosUse)]
+    public async Task<ActionResult> Page(
+        [FromQuery] DocumentType? type,
+        [FromQuery] DocumentStatus? status,
+        [FromQuery] string? q = null,
+        [FromQuery] int skip = 0,
+        [FromQuery] int take = 50)
+        => Ok(await documents.ListPageAsync(type, status, skip, take, q));
 
     [HttpGet("{id:guid}")]
     [RequirePermission(Permissions.DocumentsView, Permissions.PosUse)]
@@ -51,7 +61,6 @@ public class DocumentsController(DocumentService documents, IRealtimeNotifier re
         try
         {
             var doc = await documents.PostAsync(id, GetUserId());
-            await realtime.NotifyDocumentAsync("posted", doc.Id, doc.Number, (int)doc.Status);
             return Ok(doc);
         }
         catch (InvalidOperationException ex)
@@ -66,7 +75,7 @@ public class DocumentsController(DocumentService documents, IRealtimeNotifier re
     {
         try
         {
-            return Ok(await documents.CreateReturnFromSaleAsync(saleId, GetUserId(), body?.CashShiftId, body?.Lines));
+            return Ok(await documents.CreateReturnFromSaleAsync(saleId, GetUserId(), body?.CashShiftId, body?.Lines, body?.Reason));
         }
         catch (InvalidOperationException ex)
         {
@@ -107,7 +116,6 @@ public class DocumentsController(DocumentService documents, IRealtimeNotifier re
         try
         {
             var doc = await documents.CancelAsync(id, GetUserId(), body?.Reason);
-            await realtime.NotifyDocumentAsync("cancelled", doc.Id, doc.Number, (int)doc.Status);
             return Ok(doc);
         }
         catch (InvalidOperationException ex) { return BadRequest(new { message = ex.Message }); }

@@ -32,11 +32,17 @@ public class PrintService(AppDbContext db, IConfiguration config)
             ?? throw new InvalidOperationException("Документ не знайдено.");
 
         var company = await db.Companies.FirstAsync();
+        // Wave 29: white-label brand overrides company name on receipt when set
+        var brandName = await db.AppSettings.AsNoTracking()
+            .Where(s => s.Key == "brand.name")
+            .Select(s => s.Value)
+            .FirstOrDefaultAsync();
+        var shopName = string.IsNullOrWhiteSpace(brandName) ? company.Name : brandName.Trim();
         var paid = doc.PaidCash + doc.PaidCard;
         var change = Math.Max(0, paid - doc.TotalAmount);
 
         return new ReceiptPrintModel(
-            company.Name,
+            shopName,
             doc.Number,
             doc.PostedAt ?? doc.DocumentDate,
             doc.CreatedByUser?.DisplayName ?? "",

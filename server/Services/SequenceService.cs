@@ -5,8 +5,43 @@ using SoftForTorg.Shared;
 
 namespace SoftForTorg.Server.Services;
 
+public record SequenceStatusDto(string Key, string Prefix, long Current, string NextPreview);
+
 public class SequenceService(AppDbContext db)
 {
+    /// <summary>Wave 44: peek counters without incrementing.</summary>
+    public async Task<List<SequenceStatusDto>> ListStatusAsync()
+    {
+        var known = new (string Key, string Prefix, string Label)[]
+        {
+            ("doc.receipt", "ПР", "Прихід"),
+            ("doc.sale", "РЛ", "Реалізація"),
+            ("doc.return", "ПВ", "Повернення"),
+            ("doc.writeoff", "СП", "Списання"),
+            ("doc.inventory", "ІН", "Інвентаризація"),
+            ("doc.supreturn", "ПП", "Повернення постачальнику"),
+            ("doc.reval", "ПО", "Переоцінка"),
+            ("doc.transfer", "ПЕ", "Переміщення"),
+            ("doc.invoice", "РХ", "Рахунок"),
+            ("doc.invship", "ВД", "Відвантаження"),
+            ("doc.storeord", "ЗТ", "Замовлення"),
+            ("doc.assembly", "КМ", "Комплектація"),
+            ("doc.prodact", "ВА", "Виробництво"),
+            ("doc.repair", "СР", "Ремонт"),
+            ("doc.tax", "ПН", "Податкова"),
+        };
+
+        var counters = await db.SequenceCounters.AsNoTracking().ToListAsync();
+        var map = counters.ToDictionary(c => c.Name, c => c.Value);
+
+        return known.Select(k =>
+        {
+            map.TryGetValue(k.Key, out var cur);
+            var next = cur + 1;
+            return new SequenceStatusDto(k.Key, k.Prefix, cur, $"{k.Prefix}-{next:D6}");
+        }).ToList();
+    }
+
     public async Task<string> NextDocumentNumberAsync(DocumentType type)
     {
         var key = type switch

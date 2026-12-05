@@ -59,6 +59,15 @@ public class Wave15to16Controller(
         return Ok(new { ok = true });
     }
 
+    /// <summary>Wave 43: clear all held receipts for current user.</summary>
+    [HttpDelete("pos/held")]
+    [RequirePermission(Permissions.PosUse)]
+    public async Task<ActionResult> ClearHeld()
+    {
+        var n = await held.ClearAllAsync(UserId());
+        return Ok(new { ok = true, removed = n });
+    }
+
     // ── Wave 16 cash book ──
     [HttpGet("finance/cashbook")]
     [RequirePermission(Permissions.FinanceView, Permissions.ReportsView)]

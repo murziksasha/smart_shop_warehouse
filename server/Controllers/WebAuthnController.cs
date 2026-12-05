@@ -1,0 +1,110 @@
+using System.Security.Claims;
+using System.Text.Json;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using SoftForTorg.Server.Services;
+
+namespace SoftForTorg.Server.Controllers;
+
+[ApiController]
+[Route("api/webauthn")]
+public class WebAuthnController(WebAuthnService webAuthn) : ControllerBase
+{
+    [HttpGet("credentials")]
+    [Authorize]
+    public async Task<ActionResult> List()
+    {
+        var uid = GetUserId();
+        if (uid is null) return Unauthorized();
+        return Ok(await webAuthn.ListAsync(uid.Value));
+    }
+
+    [HttpPost("register/options")]
+    [Authorize]
+    public async Task<ActionResult> RegisterOptions([FromBody] NicknameBody? body)
+    {
+        var uid = GetUserId();
+        if (uid is null) return Unauthorized();
+        try
+        {
+            return Ok(await webAuthn.BeginRegistrationAsync(uid.Value, body?.Nickname));
+        }
+        catch (Exception ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
+    [HttpPost("register")]
+    [Authorize]
+    public async Task<ActionResult> Register([FromBody] WebAuthnRegisterBody body)
+    {
+        var uid = GetUserId();
+        if (uid is null) return Unauthorized();
+        try
+        {
+            return Ok(await webAuthn.CompleteRegistrationAsync(uid.Value, body.Attestation, body.Nickname));
+        }
+        catch (Exception ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
+    [HttpPost("login/options")]
+    [AllowAnonymous]
+    public async Task<ActionResult> LoginOptions([FromBody] LoginOptionsBody? body)
+    {
+        try
+        {
+            return Ok(await webAuthn.BeginAssertionAsync(body?.Login));
+        }
+        catch (Exception ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
+    [HttpPost("login")]
+    [AllowAnonymous]
+    public async Task<ActionResult> Login([FromBody] WebAuthnLoginBody body)
+    {
+        try
+        {
+            return Ok(await webAuthn.CompleteAssertionAsync(body.Assertion));
+        }
+        catch (Exception ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
+    [HttpDelete("credentials/{id:guid}")]
+    [Authorize]
+    public async Task<ActionResult> Delete(Guid id)
+    {
+        var uid = GetUserId();
+        if (uid is null) return Unauthorized();
+        try
+        {
+            await webAuthn.DeleteAsync(uid.Value, id);
+            return NoContent();
+        }
+        catch (Exception ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
+    Guid? GetUserId()
+    {
+        var id = User.FindFirstValue(ClaimTypes.NameIdentifier)
+                 ?? User.FindFirstValue("sub");
+        return id is not null && Guid.TryParse(id, out var userId) ? userId : null;
+    }
+
+    public record NicknameBody(string? Nickname);
+    public record LoginOptionsBody(string? Login);
+    public record WebAuthnRegisterBody(JsonElement Attestation, string? Nickname);
+    public record WebAuthnLoginBody(JsonElement Assertion);
+}

@@ -46,16 +46,20 @@ public class MockPrroProvider : IPrroProvider
     }
 }
 
-public class PrroService(AppDbContext db, IEnumerable<IPrroProvider> providers, ILogger<PrroService> log)
+public class PrroService(AppDbContext db, IEnumerable<IPrroProvider> providers, ILogger<PrroService> log, SecretProtector secrets)
 {
     public async Task<PrroSettings> GetSettingsAsync()
     {
         var s = await db.PrroSettings.FirstOrDefaultAsync();
-        if (s is not null) return s;
-        s = new PrroSettings { Enabled = false, Provider = "Mock", BonusPercent = 1, AutoFiscalizeSales = true };
-        db.PrroSettings.Add(s);
-        await db.SaveChangesAsync();
-        return s;
+        if (s is null)
+        {
+            s = new PrroSettings { Enabled = false, Provider = "Mock", BonusPercent = 1, AutoFiscalizeSales = true };
+            db.PrroSettings.Add(s);
+            await db.SaveChangesAsync();
+            return s;
+        }
+        // Return decrypted secrets for internal use (API layer masks them)
+        return DecryptCopy(s);
     }
 
     public async Task<PrroSettings> SaveSettingsAsync(PrroSettings input)
@@ -63,6 +67,8 @@ public class PrroService(AppDbContext db, IEnumerable<IPrroProvider> providers, 
         var s = await db.PrroSettings.FirstOrDefaultAsync();
         if (s is null)
         {
+            input.LicenseKey = secrets.Protect(input.LicenseKey);
+            input.CashierPin = secrets.Protect(input.CashierPin);
             db.PrroSettings.Add(input);
             s = input;
         }
@@ -70,20 +76,38 @@ public class PrroService(AppDbContext db, IEnumerable<IPrroProvider> providers, 
         {
             s.Enabled = input.Enabled;
             s.Provider = input.Provider;
-            s.LicenseKey = input.LicenseKey;
+            if (!string.IsNullOrEmpty(input.LicenseKey))
+                s.LicenseKey = secrets.Protect(input.LicenseKey);
             s.CashierName = input.CashierName;
             s.PointName = input.PointName;
             s.AutoFiscalizeSales = input.AutoFiscalizeSales;
             s.BonusPercent = input.BonusPercent;
             s.ApiBaseUrl = input.ApiBaseUrl;
             s.LiveMode = input.LiveMode;
-            s.CashierPin = input.CashierPin;
+            if (!string.IsNullOrEmpty(input.CashierPin))
+                s.CashierPin = secrets.Protect(input.CashierPin);
             s.CashierLogin = input.CashierLogin;
             s.BlockSaleOnFiscalFail = input.BlockSaleOnFiscalFail;
         }
         await db.SaveChangesAsync();
-        return s;
+        return DecryptCopy(s);
     }
+
+    private PrroSettings DecryptCopy(PrroSettings s) => new()
+    {
+        Id = s.Id,
+        Enabled = s.Enabled,
+        Provider = s.Provider,
+        LicenseKey = secrets.Unprotect(s.LicenseKey) ?? s.LicenseKey,
+        CashierName = s.CashierName,
+        PointName = s.PointName,
+        AutoFiscalizeSales = s.AutoFiscalizeSales,
+        BonusPercent = s.BonusPercent,
+        ApiBaseUrl = s.ApiBaseUrl,
+        LiveMode = s.LiveMode,
+        CashierPin = secrets.Unprotect(s.CashierPin) ?? s.CashierPin,
+        CashierLogin = s.CashierLogin
+    };
 
     public async Task<FiscalReceipt?> TryFiscalizeAsync(Document doc, bool isReturn = false)
     {

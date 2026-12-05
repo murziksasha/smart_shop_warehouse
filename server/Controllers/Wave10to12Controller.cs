@@ -38,7 +38,7 @@ public class Wave10to12Controller(
 
     /// <summary>Статус «tray»: API + agent одним запитом.</summary>
     [HttpGet("system/tray-status")]
-    [AllowAnonymous]
+    [Authorize]
     public async Task<ActionResult> TrayStatus()
     {
         var api = new

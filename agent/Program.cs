@@ -73,6 +73,20 @@ public sealed class HardwareAgentHost(
                 return;
             }
 
+            // Optional shared secret (loopback-only by default; key still blocks other local processes)
+            var configuredKey = config["Agent:ApiKey"];
+            if (!string.IsNullOrWhiteSpace(configuredKey)
+                && path is not "" and not "/health")
+            {
+                var provided = ctx.Request.Headers["X-Agent-Key"]
+                               ?? ctx.Request.Headers["Authorization"]?.Replace("Bearer ", "", StringComparison.OrdinalIgnoreCase);
+                if (!string.Equals(provided, configuredKey, StringComparison.Ordinal))
+                {
+                    await WriteJson(ctx, 401, new { status = "unauthorized", message = "Invalid or missing X-Agent-Key" });
+                    return;
+                }
+            }
+
             using var reader = new StreamReader(ctx.Request.InputStream, ctx.Request.ContentEncoding);
             var raw = await reader.ReadToEndAsync();
 
@@ -87,8 +101,9 @@ public sealed class HardwareAgentHost(
                     {
                         status = "ok",
                         app = "SoftForTorg.Agent",
-                        version = "1.1.0-wave13",
+                        version = "1.2.0-wave18",
                         drivers = true,
+                        authRequired = !string.IsNullOrWhiteSpace(configuredKey),
                         devices = new[]
                         {
                             new { type = "receipt_printer", status = "ready", name = devices.Receipt.Name },
