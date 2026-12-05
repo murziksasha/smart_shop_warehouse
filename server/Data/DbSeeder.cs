@@ -7,7 +7,7 @@ namespace SoftForTorg.Server.Data;
 
 public static class DbSeeder
 {
-    public const string SchemaVersion = "16";
+    public const string SchemaVersion = "18";
 
     public static async Task SeedAsync(AppDbContext db)
     {

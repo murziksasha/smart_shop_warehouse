@@ -131,6 +131,8 @@ SoftForTorg/
 - **Хвиля 15 / v2.3:** POS fullscreen, role home, server held checks, CSV, notifs ✅
 - **Хвиля 16 / v2.4:** cash book, settlements, distribute, serial-on-sale ✅
 - **Хвиля 17 / v2.5:** NP live TTN, inventory variance/recount, Prom import polish ✅
+- **Хвиля 18 / v2.6:** shop-ready polish — role nav, day wizard, POS fiscal chip + error sound, DataTable, Checkbox friendly errors ✅
+- **Хвиля 19 / v2.7:** pilot fiscal — block sale on live fiscal fail, print retry, pilot checklist ✅
 
 ## Швидкий старт (все разом)
 

@@ -13,7 +13,7 @@ public class HealthController(AppDbContext db, IConfiguration config) : Controll
 {
     public static readonly string AppVersion =
         Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
-        ?? "2.5.0-wave17";
+        ?? "2.7.0-wave19";
 
     [HttpGet]
     [AllowAnonymous]
@@ -37,7 +37,7 @@ public class HealthController(AppDbContext db, IConfiguration config) : Controll
             status = canConnect ? "ok" : "degraded",
             app = "SoftForTorg",
             version = AppVersion,
-            wave = 17,
+            wave = 19,
             schemaVersion = schema,
             utc = DateTime.UtcNow,
             database = canConnect ? "connected" : "unavailable",
@@ -52,7 +52,9 @@ public class HealthController(AppDbContext db, IConfiguration config) : Controll
                 "diagnostics", "sales-by-cashier", "vacuum", "medoc-export", "cashier-stations", "zpl-labels",
                 "pre-upgrade-backup", "restore-verify", "negative-stock-block", "checkbox-shift", "winspool-print",
                 "held-receipts", "cashbook", "settlements", "distribute", "serial-on-sale", "role-home", "pos-fullscreen",
-                "np-live-ttn", "inventory-variance", "prom-import-polish"
+                "np-live-ttn", "inventory-variance", "prom-import-polish",
+                "shop-ready-polish", "role-nav", "day-wizard", "pos-error-sound", "checkbox-friendly-errors",
+                "block-sale-on-fiscal-fail", "print-retry-message", "pilot-checklist"
             }
         });
     }
@@ -63,6 +65,6 @@ public class HealthController(AppDbContext db, IConfiguration config) : Controll
     {
         if (!await db.Database.CanConnectAsync())
             return StatusCode(503, new { status = "not_ready" });
-        return Ok(new { status = "ready", version = AppVersion, wave = 17 });
+        return Ok(new { status = "ready", version = AppVersion, wave = 19 });
     }
 }

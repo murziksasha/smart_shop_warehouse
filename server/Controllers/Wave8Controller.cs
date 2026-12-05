@@ -74,14 +74,14 @@ public class Wave8Controller(AppDbContext db, SchemaUpgradeService schema, IConf
     {
         var s = await prro.GetSettingsAsync();
         if (string.IsNullOrWhiteSpace(s.LicenseKey))
-            return BadRequest(new { message = "Немає license key" });
+            return BadRequest(new { message = "Checkbox: вкажіть license key у Налаштування → пРРО." });
 
         if (!s.LiveMode)
-            return Ok(new { ok = true, mode = "simulate", message = "LiveMode вимкнено — HTTP не викликається" });
+            return Ok(new { ok = true, mode = "simulate", message = "Режим Mock/simulate: LiveMode вимкнено — HTTP до Checkbox не викликається. Увімкніть Live mode для бойового/sandbox API." });
 
         var (ok, token, err, signRaw) = await sessions.EnsureAccessTokenAsync(s);
         if (!ok || string.IsNullOrWhiteSpace(token))
-            return Ok(new { ok = false, step = "signin", error = err, body = signRaw });
+            return Ok(new { ok = false, step = "signin", error = err ?? CheckboxSessionService.MapFriendlyError("signin", 0, signRaw), body = signRaw });
 
         var baseUrl = (s.ApiBaseUrl ?? "https://api.checkbox.in.ua/api/v1").TrimEnd('/');
         var client = http.CreateClient("checkbox");
@@ -146,11 +146,11 @@ public class Wave8Controller(AppDbContext db, SchemaUpgradeService schema, IConf
         var s = await prro.GetSettingsAsync();
         var (okAuth, token, errAuth, _) = await sessions.EnsureAccessTokenAsync(s);
         if (!okAuth || token is null)
-            return BadRequest(new { message = errAuth ?? "Sign-in failed" });
+            return BadRequest(new { message = errAuth ?? "Checkbox: не вдалося увійти (sign-in)." });
         var (ok, raw, err) = await sessions.EnsureShiftOpenAsync(s, token);
         return ok
-            ? Ok(new { ok = true, raw = raw is null ? null : (raw.Length > 300 ? raw[..300] : raw) })
-            : BadRequest(new { message = err, raw });
+            ? Ok(new { ok = true, message = "Фіскальну зміну Checkbox відкрито (або вже була відкрита).", raw = raw is null ? null : (raw.Length > 300 ? raw[..300] : raw) })
+            : BadRequest(new { message = err ?? "Не вдалося відкрити зміну Checkbox.", raw });
     }
 
     [HttpPost("prro/checkbox/shift/close")]
@@ -162,7 +162,7 @@ public class Wave8Controller(AppDbContext db, SchemaUpgradeService schema, IConf
         var s = await prro.GetSettingsAsync();
         var (ok, raw, err) = await sessions.CloseShiftAsync(s);
         return ok
-            ? Ok(new { ok = true, raw = raw is null ? null : (raw.Length > 300 ? raw[..300] : raw) })
-            : BadRequest(new { message = err, raw });
+            ? Ok(new { ok = true, message = "Фіскальну зміну Checkbox закрито.", raw = raw is null ? null : (raw.Length > 300 ? raw[..300] : raw) })
+            : BadRequest(new { message = err ?? "Не вдалося закрити зміну Checkbox.", raw });
     }
 }

@@ -336,6 +336,11 @@ public class PrroSettings
     public string? CashierPin { get; set; }
     /// <summary>Хвиля 9: логін касира Checkbox (signin).</summary>
     public string? CashierLogin { get; set; }
+    /// <summary>
+    /// Хвиля 19: у Live mode при помилці фіскалізації відкотити продаж (не показувати «успіх»).
+    /// За замовчуванням true — безпечніше для бойового/sandbox.
+    /// </summary>
+    public bool BlockSaleOnFiscalFail { get; set; } = true;
 }
 
 public class FiscalReceipt

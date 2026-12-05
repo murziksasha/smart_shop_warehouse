@@ -5,7 +5,7 @@ using SoftForTorg.Server.Services;
 namespace SoftForTorg.Server.Controllers;
 
 public record PrintLabelsRequest(List<Guid> ProductIds);
-public record AgentPrintResult(bool SentToAgent, string? AgentStatus, object Payload);
+public record AgentPrintResult(bool SentToAgent, string? AgentStatus, object Payload, string? Message = null);
 
 [ApiController]
 [Authorize]
@@ -36,7 +36,12 @@ public class PrintController(PrintService print, IHttpClientFactory httpClientFa
             var text = print.FormatReceiptText(model);
             var payload = new { type = "receipt", text, documentId, model };
             var sent = await TrySendAgentAsync("/print/receipt", payload);
-            return Ok(new AgentPrintResult(sent.ok, sent.status, payload));
+            var message = sent.ok
+                ? "Чек відправлено на принтер (agent)."
+                : sent.status == "agent_offline"
+                    ? "Agent offline — чек не надруковано. Запустіть agent і натисніть «Повторити друк»."
+                    : $"Друк не вдався ({sent.status}). Повторіть друк з каси.";
+            return Ok(new AgentPrintResult(sent.ok, sent.status, payload, message));
         }
         catch (InvalidOperationException ex)
         {

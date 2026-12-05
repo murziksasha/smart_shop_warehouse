@@ -419,11 +419,15 @@ public class DocumentService(
             {
                 await marketing.AccrueBonusesAsync(doc);
                 if (!skipFiscal)
-                    await prro.TryFiscalizeAsync(doc, isReturn: false);
+                {
+                    var fr = await prro.TryFiscalizeAsync(doc, isReturn: false);
+                    await prro.EnsureFiscalOkOrThrowAsync(fr, isReturn: false);
+                }
             }
             else if (doc.Type == DocumentType.CustomerReturn && !skipFiscal)
             {
-                await prro.TryFiscalizeAsync(doc, isReturn: true);
+                var fr = await prro.TryFiscalizeAsync(doc, isReturn: true);
+                await prro.EnsureFiscalOkOrThrowAsync(fr, isReturn: true);
             }
 
             await db.SaveChangesAsync();

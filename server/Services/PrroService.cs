@@ -79,6 +79,7 @@ public class PrroService(AppDbContext db, IEnumerable<IPrroProvider> providers, 
             s.LiveMode = input.LiveMode;
             s.CashierPin = input.CashierPin;
             s.CashierLogin = input.CashierLogin;
+            s.BlockSaleOnFiscalFail = input.BlockSaleOnFiscalFail;
         }
         await db.SaveChangesAsync();
         return s;
@@ -114,7 +115,8 @@ public class PrroService(AppDbContext db, IEnumerable<IPrroProvider> providers, 
         catch (Exception ex)
         {
             log.LogError(ex, "PRRO failed");
-            result = new PrroResult(false, null, null, null, null, ex.Message);
+            var friendly = CheckboxSessionService.MapFriendlyError(isReturn ? "return" : "sell", 0, ex.Message);
+            result = new PrroResult(false, null, null, null, null, friendly);
         }
 
         var fr = new FiscalReceipt
@@ -134,5 +136,30 @@ public class PrroService(AppDbContext db, IEnumerable<IPrroProvider> providers, 
         doc.FiscalReceiptId = fr.ExternalId;
         doc.FiscalFiscalNumber = fr.FiscalNumber;
         return fr;
+    }
+
+    /// <summary>
+    /// Хвиля 19: якщо Live + BlockSaleOnFiscalFail і фіскал Failed — кинути, щоб post-транзакція відкотилась.
+    /// </summary>
+    public async Task EnsureFiscalOkOrThrowAsync(FiscalReceipt? fr, bool isReturn = false)
+    {
+        if (fr is null) return;
+        if (fr.Status != FiscalStatus.Failed) return;
+
+        var settings = await GetSettingsAsync();
+        if (!settings.LiveMode || !settings.BlockSaleOnFiscalFail)
+        {
+            log.LogWarning(
+                "Fiscal failed but sale allowed (LiveMode={Live}, Block={Block}): {Error}",
+                settings.LiveMode, settings.BlockSaleOnFiscalFail, fr.Error);
+            return;
+        }
+
+        var kind = isReturn ? "Повернення" : "Продаж";
+        var err = string.IsNullOrWhiteSpace(fr.Error)
+            ? "фіскалізація не вдалася (Checkbox)"
+            : fr.Error;
+        throw new InvalidOperationException(
+            $"{kind} скасовано: {err} Виправте пРРО (зміна/логін) і повторіть. Залишок не змінено.");
     }
 }

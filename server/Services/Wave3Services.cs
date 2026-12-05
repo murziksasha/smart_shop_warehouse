@@ -1421,15 +1421,16 @@ public class CheckboxPrroProvider(
             fiscal_code = fiscal,
             goods = doc.Lines.Select(l => new
             {
-                good = new { code = l.ProductId, name = l.ProductId.ToString() },
-                quantity = (int)(l.Quantity * 1000),
-                price = (int)(l.Price * 100)
+                good = new
+                {
+                    code = l.ProductId.ToString("N")[..16],
+                    name = TruncateName(l.Product?.Name ?? "Товар")
+                },
+                quantity = (int)Math.Round(l.Quantity * 1000),
+                price = (int)Math.Round(l.Price * 100),
+                is_return = type == "RETURN"
             }),
-            payments = new[]
-            {
-                new { type = "CASH", value = (int)(doc.PaidCash * 100) },
-                new { type = "CARD", value = (int)(doc.PaidCard * 100) }
-            },
+            payments = BuildPayments(doc),
             cashier = settings.CashierName
         });
         return new PrroResult(true, id, fiscal, qr, raw, null);
@@ -1495,13 +1496,13 @@ public class CheckboxPrroProvider(
                         if (res2.IsSuccessStatusCode)
                             return ParseOk(raw2);
                         return new PrroResult(false, null, null, null, raw2,
-                            $"Checkbox {(int)res2.StatusCode}: {Truncate(raw2, 200)}");
+                            CheckboxSessionService.MapFriendlyError(isReturn ? "return" : "sell", (int)res2.StatusCode, raw2));
                     }
                 }
 
                 log.LogWarning("Checkbox HTTP {Status}: {Body}", (int)res.StatusCode, raw);
                 return new PrroResult(false, null, null, null, raw,
-                    $"Checkbox {(int)res.StatusCode}: {Truncate(raw, 200)}");
+                    CheckboxSessionService.MapFriendlyError(isReturn ? "return" : "sell", (int)res.StatusCode, raw));
             }
 
             return ParseOk(raw);
@@ -1509,7 +1510,8 @@ public class CheckboxPrroProvider(
         catch (Exception ex)
         {
             log.LogError(ex, "Checkbox live call failed");
-            return new PrroResult(false, null, null, null, null, ex.Message);
+            return new PrroResult(false, null, null, null, null,
+                CheckboxSessionService.MapFriendlyError(isReturn ? "return" : "sell", 0, ex.Message));
         }
     }
 

@@ -14,7 +14,7 @@ public class SchemaUpgradeService(
     ILogger<SchemaUpgradeService> log,
     IServiceProvider services)
 {
-    public const string TargetVersion = "17";
+    public const string TargetVersion = "18";
 
     public async Task UpgradeAsync()
     {
@@ -154,6 +154,9 @@ public class SchemaUpgradeService(
 
         // Wave 17
         await AddColumnIfMissingSqliteAsync("DocumentLines", "BookQuantity", "TEXT NULL");
+
+        // Wave 19 (schema 18)
+        await AddColumnIfMissingSqliteAsync("PrroSettings", "BlockSaleOnFiscalFail", "INTEGER NOT NULL DEFAULT 1");
     }
 
     private async Task UpgradePostgresAsync()
@@ -249,6 +252,9 @@ public class SchemaUpgradeService(
 
         // Wave 17
         await AddColumnIfMissingPostgresAsync("DocumentLines", "BookQuantity", "numeric NULL");
+
+        // Wave 19 (schema 18)
+        await AddColumnIfMissingPostgresAsync("PrroSettings", "BlockSaleOnFiscalFail", "boolean NOT NULL DEFAULT true");
     }
 
     private async Task AddColumnIfMissingSqliteAsync(string table, string column, string typeSql)

@@ -137,7 +137,7 @@ builder.Services.AddControllers().AddJsonOptions(o =>
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(c =>
 {
-    c.SwaggerDoc("v1", new OpenApiInfo { Title = "SoftForTorg API", Version = "v2.4-wave16" });
+    c.SwaggerDoc("v1", new OpenApiInfo { Title = "SoftForTorg API", Version = "v2.7-wave19" });
     c.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
     {
         Description = "JWT: Bearer {token}",
@@ -212,7 +212,7 @@ Console.WriteLine($"SoftForTorg API: {urls}");
 Console.WriteLine($"Database provider: {provider}");
 if (!string.Equals(provider, "PostgreSQL", StringComparison.OrdinalIgnoreCase))
     Console.WriteLine($"SQLite: {sqlitePath}");
-Console.WriteLine("Login: admin / admin  |  cashier / cashier | Wave 16 (v2.4 UX+Finance)");
+Console.WriteLine("Login: admin / admin  |  cashier / cashier | Wave 19 (v2.7 pilot fiscal)");
 
 app.Run();
 

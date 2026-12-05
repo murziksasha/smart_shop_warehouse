@@ -1,5 +1,27 @@
 # SoftForTorg — паритетність і релізи
 
+## v2.7 (хвиля 19) — done
+
+### Wave 19 Pilot fiscal & smoke
+- **BlockSaleOnFiscalFail** (PrroSettings, default true): Live fiscal fail → post **rollback**
+- Checkbox sell/return errors via **MapFriendlyError**
+- Print receipt: clear **message** + POS **«Повторити друк»**
+- Settings: toggle block-on-fiscal-fail
+- Schema **v18**, health **2.7.0-wave19**
+- `docs/pilot-checklist-ua.md`
+- Playwright: wave ≥ 19, sale/return API path
+
+## v2.6 (хвиля 18) — done
+
+### Wave 18 Shop-ready polish
+- Version hygiene: health / Swagger / UI **2.6.0-wave18**
+- **Role-filtered nav** (cashier minimal; merch/owner groups; «Усі модулі»)
+- **День магазину** wizard on dashboard
+- POS: **error beep**, humanized messages, **fiscal chip** (Mock/Live/off), pay options under «Ще…», scan focus
+- **DataTable** on Products (sort, sticky header, column picker, CSV)
+- Checkbox **friendly UA errors** (`MapFriendlyError`)
+- Playwright: wave ≥ 18, day wizard, API sale smoke
+
 ## v2.5 (хвиля 17) — done
 
 ### Wave 17 Integrations depth + inventory
