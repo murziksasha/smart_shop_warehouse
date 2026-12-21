@@ -31,6 +31,7 @@ public class ImportExportController(ImportExportService ie) : ControllerBase
 
     [HttpPost("products.csv")]
     [RequirePermission(Permissions.ProductsEdit)]
+    [RequestSizeLimit(10 * 1024 * 1024)]
     public async Task<ActionResult> ImportProducts()
     {
         using var reader = new StreamReader(Request.Body, Encoding.UTF8);
@@ -41,6 +42,7 @@ public class ImportExportController(ImportExportService ie) : ControllerBase
 
     [HttpPost("partners.csv")]
     [RequirePermission(Permissions.PartnersEdit)]
+    [RequestSizeLimit(10 * 1024 * 1024)]
     public async Task<ActionResult> ImportPartners()
     {
         using var reader = new StreamReader(Request.Body, Encoding.UTF8);

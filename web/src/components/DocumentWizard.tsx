@@ -466,7 +466,7 @@ export function DocumentWizard({
             <input
               type="number"
               min={allowZeroQty ? 0 : 0.001}
-              step={1}
+              step="any"
               value={qty}
               onChange={(e) => setQty(Number(e.target.value))}
               style={{ width: 90, minWidth: 90, flex: 'none' }}
@@ -478,7 +478,8 @@ export function DocumentWizard({
           {showPrices !== 'none' && (
             <input
               type="number"
-              step={0.01}
+              min={0}
+              step="any"
               value={price}
               onChange={(e) => setPrice(Number(e.target.value))}
               style={{ width: 110, minWidth: 110, flex: 'none' }}
@@ -519,6 +520,8 @@ export function DocumentWizard({
                     <td>
                       <input
                         type="number"
+                        min={allowZeroQty ? 0 : 0.001}
+                        step="any"
                         className="money"
                         style={{ width: 90 }}
                         value={l.quantity}
@@ -538,6 +541,8 @@ export function DocumentWizard({
                       <td>
                         <input
                           type="number"
+                          min={0}
+                          step="any"
                           className="money"
                           style={{ width: 100 }}
                           value={l.price}

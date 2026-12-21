@@ -114,13 +114,12 @@ public class Wave8Controller(AppDbContext db, SchemaUpgradeService schema, IConf
     {
         var s = await prro.GetSettingsAsync();
         sessions.Invalidate(s);
-        var (ok, token, err, raw) = await sessions.EnsureAccessTokenAsync(s);
+        var (ok, token, err, _) = await sessions.EnsureAccessTokenAsync(s);
         return Ok(new
         {
             ok,
             hasToken = !string.IsNullOrWhiteSpace(token),
-            error = err,
-            body = raw is null ? null : (raw.Length > 400 ? raw[..400] : raw)
+            error = err
         });
     }
 

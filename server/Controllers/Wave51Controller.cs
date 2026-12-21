@@ -79,10 +79,21 @@ public class Wave51Controller(
             .Where(p => productIds.Contains(p.Id))
             .ToDictionaryAsync(p => p.Id);
 
-        Domain.PromoRule? used = body.PromoId.HasValue
+        Domain.PromoRule? selectedPromo = body.PromoId.HasValue
             ? promos.FirstOrDefault(p => p.Id == body.PromoId)
-            : promos.FirstOrDefault();
+            : null;
 
+        static (decimal newPrice, decimal discPct) EvalPromo(Domain.PromoRule p, decimal basePrice) => p.Kind switch
+        {
+            PromoKind.PercentOff => (basePrice, Math.Clamp(p.Value, 0, 100)),
+            PromoKind.FixedOff => (
+                Math.Max(0, basePrice - p.Value),
+                basePrice > 0 ? Math.Round((1 - Math.Max(0, basePrice - p.Value) / basePrice) * 100m, 2, MidpointRounding.AwayFromZero) : 0),
+            PromoKind.QtyPrice => (p.Value, 0),
+            _ => (basePrice, 0)
+        };
+
+        Domain.PromoRule? firstApplied = selectedPromo;
         var result = new List<object>();
         foreach (var l in lines)
         {
@@ -90,21 +101,23 @@ public class Wave51Controller(
             var basePrice = l.Price > 0 ? l.Price : (product?.RetailPrice ?? 0);
             var qty = l.Quantity <= 0 ? 1 : l.Quantity;
 
-            // pick promo: selected or first matching product/type/qty
-            Domain.PromoRule? promo = used;
-            if (promo is null)
-            {
-                promo = promos.FirstOrDefault(p =>
-                    (p.ProductId == null || p.ProductId == l.ProductId)
-                    && (p.ProductTypeId == null || p.ProductTypeId == product?.ProductTypeId)
-                    && (p.MinQuantity == null || qty >= p.MinQuantity));
-            }
-            else if (promo.ProductId.HasValue && promo.ProductId != l.ProductId)
-                promo = null;
-            else if (promo.ProductTypeId.HasValue && promo.ProductTypeId != product?.ProductTypeId)
-                promo = null;
-            else if (promo.MinQuantity.HasValue && qty < promo.MinQuantity)
-                promo = null;
+            var eligible = promos.Where(p =>
+                (p.ProductId == null || p.ProductId == l.ProductId)
+                && (p.ProductTypeId == null || p.ProductTypeId == product?.ProductTypeId)
+                && (p.MinQuantity == null || qty >= p.MinQuantity));
+
+            Domain.PromoRule? promo = selectedPromo is not null
+                ? (eligible.Any(p => p.Id == selectedPromo.Id) ? selectedPromo : null)
+                : eligible
+                    .Select(p =>
+                    {
+                        var (np, dp) = EvalPromo(p, basePrice);
+                        var netUnit = np * (1m - dp / 100m);
+                        return (Promo: p, NetUnit: netUnit);
+                    })
+                    .OrderBy(x => x.NetUnit)
+                    .Select(x => x.Promo)
+                    .FirstOrDefault();
 
             decimal newPrice = basePrice;
             decimal discPct = l.DiscountPercent;
@@ -112,24 +125,9 @@ public class Wave51Controller(
 
             if (promo is not null)
             {
+                firstApplied ??= promo;
                 promoName = promo.Name;
-                switch (promo.Kind)
-                {
-                    case PromoKind.PercentOff:
-                        discPct = Math.Clamp(promo.Value, 0, 100);
-                        newPrice = basePrice;
-                        break;
-                    case PromoKind.FixedOff:
-                        newPrice = Math.Max(0, basePrice - promo.Value);
-                        discPct = basePrice > 0
-                            ? Math.Round((1 - newPrice / basePrice) * 100m, 2, MidpointRounding.AwayFromZero)
-                            : 0;
-                        break;
-                    case PromoKind.QtyPrice:
-                        newPrice = promo.Value;
-                        discPct = 0;
-                        break;
-                }
+                (newPrice, discPct) = EvalPromo(promo, basePrice);
             }
 
             result.Add(new
@@ -145,8 +143,8 @@ public class Wave51Controller(
 
         return Ok(new
         {
-            promoId = used?.Id,
-            promoName = used?.Name,
+            promoId = firstApplied?.Id,
+            promoName = firstApplied?.Name,
             lines = result
         });
     }
@@ -169,13 +167,15 @@ public class Wave51Controller(
 
         var soldSet = soldIds.ToHashSet();
 
-        var bals = await db.StockBalances.AsNoTracking()
+        var balRows = await db.StockBalances.AsNoTracking()
             .Where(b => b.Quantity > 0)
-            .GroupBy(b => b.ProductId)
-            .Select(g => new { ProductId = g.Key, Qty = g.Sum(x => x.Quantity), Value = g.Sum(x => x.Quantity * x.AvgPurchasePrice) })
+            .Select(b => new { b.ProductId, b.Quantity, b.AvgPurchasePrice })
             .ToListAsync();
 
-        var candidates = bals.Where(b => !soldSet.Contains(b.ProductId))
+        var candidates = balRows
+            .Where(b => !soldSet.Contains(b.ProductId))
+            .GroupBy(b => b.ProductId)
+            .Select(g => new { ProductId = g.Key, Qty = g.Sum(x => x.Quantity), Value = g.Sum(x => x.Quantity * x.AvgPurchasePrice) })
             .OrderByDescending(b => b.Value)
             .Take(take)
             .ToList();

@@ -121,13 +121,16 @@ public class ReportService(AppDbContext db)
         var sales = docs.Where(d => d.Type == DocumentType.Sale).ToList();
         var returns = docs.Where(d => d.Type == DocumentType.CustomerReturn).ToList();
 
+        static decimal NetCash(SoftForTorg.Server.Domain.Document d) =>
+            Math.Min(d.PaidCash, Math.Max(0m, d.TotalAmount - d.PaidCard - d.PaidBonus - d.PaidGiftCert));
+
         return new ShiftReportDto(
             shift.Id,
             shift.OpenedAt,
             shift.ClosedAt,
             shift.IsOpen,
             shift.OpeningCash,
-            sales.Sum(s => s.PaidCash),
+            sales.Sum(NetCash),
             sales.Sum(s => s.PaidCard),
             returns.Sum(r => r.TotalAmount),
             sales.Sum(s => s.TotalAmount) - returns.Sum(r => r.TotalAmount),

@@ -24,7 +24,8 @@ public class Wave42Tests
 
     [Theory]
     [InlineData("4820001", 0)] // exact barcode score
-    [InlineData("partial", 2)]
+    [InlineData("482", 2)] // substring score
+    [InlineData("partial", 3)] // miss score
     public void SearchScore_ExactPreferred(string term, int expectedScore)
     {
         var barcode = "4820001";

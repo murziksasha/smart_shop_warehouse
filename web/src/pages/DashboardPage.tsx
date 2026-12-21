@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, Navigate } from 'react-router-dom'
 import { api, type Doc, DocumentType, money } from '../api/client'
 import { useAuth } from '../store/auth'
 import { DayWizard } from '../components/DayWizard'
@@ -14,7 +14,7 @@ import { IconCash, IconDoc, IconPackage } from '../components/Icons'
 type DayRow = { day: string; checks: number; revenue: number }
 
 export function DashboardPage() {
-  const { user } = useAuth()
+  const { user, hasPermission } = useAuth()
   const [dash, setDash] = useState<any>(null)
   const [sales, setSales] = useState<Doc[]>([])
   const [notifs, setNotifs] = useState<any[]>([])
@@ -72,106 +72,124 @@ export function DashboardPage() {
     (user?.permissions?.includes('pos.use') && !user?.permissions?.includes('settings.manage'))
 
   useEffect(() => {
-    if (user?.roleCode === 'cashier') {
-      window.location.replace('/pos')
-      return
-    }
+    if (user?.roleCode === 'cashier') return
     setLoading(true)
     const from = new Date()
     from.setDate(from.getDate() - 7)
     const qs = `from=${from.toISOString().slice(0, 10)}&to=${new Date().toISOString().slice(0, 10)}`
+    const canReports = hasPermission('reports.view')
+    const canDocs = hasPermission(['documents.view', 'pos.use'])
+    const canWarehouse = hasPermission(['warehouse.view', 'documents.view', 'pos.use'])
+    const canDash = hasPermission(['reports.view', 'settings.manage', 'documents.view'])
+
     Promise.all([
       api<{ status: string; version?: string }>('/api/health')
         .then((h) => setHealth(`${h.status}${h.version ? ' · ' + h.version : ''}`))
         .catch(() => setHealth('error')),
-      Promise.all([
-        api('/api/dashboard').catch(() => null),
-        api<{ draftDocuments?: number; failedFiscal?: number; openShifts?: number; lowStockCount?: number }>(
-          '/api/ops/attention',
-        ).catch(() => null),
-      ]).then(([d, ops]) => {
-        setDash({
-          ...(d || {}),
-          draftDocuments: ops?.draftDocuments,
-          failedFiscal: ops?.failedFiscal,
-          openShifts: ops?.openShifts ?? (d as { openShifts?: number } | null)?.openShifts,
-          lowStockCount: ops?.lowStockCount ?? (d as { lowStockCount?: number } | null)?.lowStockCount,
-        })
-      }),
-      api<Doc[]>(`/api/documents?type=${DocumentType.Sale}&take=5`).then(setSales).catch(() => setSales([])),
+      canDash
+        ? Promise.all([
+            api('/api/dashboard').catch(() => null),
+            api<{ draftDocuments?: number; failedFiscal?: number; openShifts?: number; lowStockCount?: number }>(
+              '/api/ops/attention',
+            ).catch(() => null),
+          ]).then(([d, ops]) => {
+            setDash({
+              ...(d || {}),
+              draftDocuments: ops?.draftDocuments,
+              failedFiscal: ops?.failedFiscal,
+              openShifts: ops?.openShifts ?? (d as { openShifts?: number } | null)?.openShifts,
+              lowStockCount: ops?.lowStockCount ?? (d as { lowStockCount?: number } | null)?.lowStockCount,
+            })
+          })
+        : Promise.resolve(),
+      canDocs
+        ? api<Doc[]>(`/api/documents?type=${DocumentType.Sale}&take=5`).then(setSales).catch(() => setSales([]))
+        : Promise.resolve(),
       api<any[]>('/api/notifications').then(setNotifs).catch(() => setNotifs([])),
-      api('/api/reports/day-close').then(setDayClose).catch(() => setDayClose(null)),
-      api<DayRow[]>(`/api/reports/sales-by-day?${qs}`)
-        .then((d) => setSpark(d.map((x) => x.revenue)))
-        .catch(() => setSpark([])),
-      // Wave 46: low-stock digest strip
-      api<{ count: number; items: { product?: string; qty?: number; minQty?: number; barcode?: string }[] }>(
-        '/api/warehouse/low-stock/digest?take=6',
-      )
-        .then(setLowDigest)
-        .catch(() => setLowDigest(null)),
-      // Wave 49: top products today
-      api<{ items: { name: string; qty: number; amount: number; barcode?: string }[] }>(
-        '/api/reports/top-products-today?take=6',
-      )
-        .then(setTopToday)
-        .catch(() => setTopToday(null)),
-      // Wave 50: margin today
-      api<{
-        revenue: number
-        cost: number
-        profit: number
-        marginPercent: number
-        checks: number
-      }>('/api/reports/margin-today')
-        .then(setMarginToday)
-        .catch(() => setMarginToday(null)),
-      // Wave 51: dead stock
-      api<{ days: number; count: number; items: { name: string; qty: number; stockValue: number }[] }>(
-        '/api/reports/dead-stock?days=30&take=6',
-      )
-        .then(setDeadStock)
-        .catch(() => setDeadStock(null)),
-      // Wave 52: ops snapshot + stock by type
-      api<{
-        drafts: number
-        openShifts: number
-        salesToday: number
-        offlinePending: number
-        offlineFailed: number
-        held: number
-      }>('/api/ops/snapshot')
-        .then(setOpsSnap)
-        .catch(() => setOpsSnap(null)),
-      api<{
-        totalCost: number
-        totalRetail: number
-        items: { name: string; sku: number; costValue: number; retailValue: number }[]
-      }>('/api/reports/stock-by-type')
-        .then(setStockByType)
-        .catch(() => setStockByType(null)),
-      // Wave 53
-      api<{
-        current: { checks: number; revenue: number }
-        previous: { checks: number; revenue: number }
-        revenueDeltaPercent: number
-        checksDelta: number
-      }>('/api/reports/sales-wow')
-        .then(setSalesWow)
-        .catch(() => setSalesWow(null)),
-      api<{ totalPayable: number; items: { name: string; payable: number }[] }>(
-        '/api/reports/supplier-payables?take=6',
-      )
-        .then(setSupplierPay)
-        .catch(() => setSupplierPay(null)),
+      canReports ? api('/api/reports/day-close').then(setDayClose).catch(() => setDayClose(null)) : Promise.resolve(),
+      canReports || hasPermission('pos.use')
+        ? api<DayRow[]>(`/api/reports/sales-by-day?${qs}`)
+            .then((d) => setSpark(d.map((x) => x.revenue)))
+            .catch(() => setSpark([]))
+        : Promise.resolve(),
+      canWarehouse
+        ? api<{ count: number; items: { product?: string; qty?: number; minQty?: number; barcode?: string }[] }>(
+            '/api/warehouse/low-stock/digest?take=6',
+          )
+            .then(setLowDigest)
+            .catch(() => setLowDigest(null))
+        : Promise.resolve(),
+      canReports || hasPermission('pos.use')
+        ? api<{ items: { name: string; qty: number; amount: number; barcode?: string }[] }>(
+            '/api/reports/top-products-today?take=6',
+          )
+            .then(setTopToday)
+            .catch(() => setTopToday(null))
+        : Promise.resolve(),
+      canReports
+        ? api<{
+            revenue: number
+            cost: number
+            profit: number
+            marginPercent: number
+            checks: number
+          }>('/api/reports/margin-today')
+            .then(setMarginToday)
+            .catch(() => setMarginToday(null))
+        : Promise.resolve(),
+      canReports
+        ? api<{ days: number; count: number; items: { name: string; qty: number; stockValue: number }[] }>(
+            '/api/reports/dead-stock?days=30&take=6',
+          )
+            .then(setDeadStock)
+            .catch(() => setDeadStock(null))
+        : Promise.resolve(),
+      canDash
+        ? api<{
+            drafts: number
+            openShifts: number
+            salesToday: number
+            offlinePending: number
+            offlineFailed: number
+            held: number
+          }>('/api/ops/snapshot')
+            .then(setOpsSnap)
+            .catch(() => setOpsSnap(null))
+        : Promise.resolve(),
+      canReports || hasPermission('warehouse.view')
+        ? api<{
+            totalCost: number
+            totalRetail: number
+            items: { name: string; sku: number; costValue: number; retailValue: number }[]
+          }>('/api/reports/stock-by-type')
+            .then(setStockByType)
+            .catch(() => setStockByType(null))
+        : Promise.resolve(),
+      canReports || hasPermission('pos.use')
+        ? api<{
+            current: { checks: number; revenue: number }
+            previous: { checks: number; revenue: number }
+            revenueDeltaPercent: number
+            checksDelta: number
+          }>('/api/reports/sales-wow')
+            .then(setSalesWow)
+            .catch(() => setSalesWow(null))
+        : Promise.resolve(),
+      hasPermission(['finance.view', 'reports.view', 'partners.view'])
+        ? api<{ totalPayable: number; items: { name: string; payable: number }[] }>(
+            '/api/reports/supplier-payables?take=6',
+          )
+            .then(setSupplierPay)
+            .catch(() => setSupplierPay(null))
+        : Promise.resolve(),
       api<{ lockedToday: boolean; message: string }>('/api/periods/status')
         .then((p) => setPeriodBanner(p.lockedToday ? p.message : p.message))
         .catch(() => setPeriodBanner(null)),
     ]).finally(() => setLoading(false))
-  }, [user?.roleCode])
+  }, [user?.roleCode, hasPermission])
 
   if (user?.roleCode === 'cashier') {
-    return <div className="muted">Перехід на касу…</div>
+    return <Navigate to="/pos" replace />
   }
 
   if (loading && !dash) {
@@ -273,30 +291,44 @@ export function DashboardPage() {
 
       {/* Wave 42: quick actions */}
       <div className="toolbar" data-testid="dash-quick-actions" style={{ marginBottom: '1rem', flexWrap: 'wrap' }}>
-        <Link className="btn btn-primary" to="/pos">
-          Каса
-        </Link>
-        <Link className="btn btn-ghost" to="/pos?close=1">
-          Z / Закрити
-        </Link>
-        <Link className="btn btn-ghost" to="/receipts">
-          Прихід
-        </Link>
-        <Link className="btn btn-ghost" to="/warehouse?low=1">
-          LOW
-        </Link>
-        <Link className="btn btn-ghost" to="/documents?status=0">
-          Чернетки
-        </Link>
+        {hasPermission('pos.use') && (
+          <>
+            <Link className="btn btn-primary" to="/pos">
+              Каса
+            </Link>
+            <Link className="btn btn-ghost" to="/pos?close=1">
+              Z / Закрити
+            </Link>
+          </>
+        )}
+        {hasPermission('documents.post') && (
+          <Link className="btn btn-ghost" to="/receipts">
+            Прихід
+          </Link>
+        )}
+        {hasPermission('warehouse.view') && (
+          <Link className="btn btn-ghost" to="/warehouse?low=1">
+            Низькі залишки
+          </Link>
+        )}
+        {hasPermission('documents.view') && (
+          <Link className="btn btn-ghost" to="/documents?status=0">
+            Чернетки
+          </Link>
+        )}
         <Link className="btn btn-ghost" to="/inbox">
-          Inbox
+          Сповіщення
         </Link>
-        <Link className="btn btn-ghost" to="/reports?tab=hours">
-          По годинах
-        </Link>
-        <Link className="btn btn-ghost" to="/partners">
-          Партнери
-        </Link>
+        {hasPermission('reports.view') && (
+          <Link className="btn btn-ghost" to="/reports?tab=hours">
+            По годинах
+          </Link>
+        )}
+        {hasPermission('partners.view') && (
+          <Link className="btn btn-ghost" to="/partners">
+            Партнери
+          </Link>
+        )}
       </div>
 
       <div className="grid-4" style={{ marginBottom: '1.25rem' }}>

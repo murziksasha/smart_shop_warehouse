@@ -8,8 +8,22 @@ namespace SoftForTorg.Server.Controllers;
 
 [ApiController]
 [Route("api/webauthn")]
-public class WebAuthnController(WebAuthnService webAuthn) : ControllerBase
+public class WebAuthnController(WebAuthnService webAuthn, LoginRateLimiter rateLimiter) : ControllerBase
 {
+    private string RateKey(string scope, string? login = null)
+        => $"{HttpContext.Connection.RemoteIpAddress}|webauthn:{scope}:{login?.Trim() ?? "*"}";
+
+    private ActionResult? CheckThrottle(string key)
+    {
+        var (allowed, retryAfter) = rateLimiter.Check(key);
+        if (allowed) return null;
+        Response.Headers.RetryAfter = retryAfter?.ToString() ?? "900";
+        return StatusCode(StatusCodes.Status429TooManyRequests, new
+        {
+            message = "Забагато спроб входу. Спробуйте пізніше.",
+            retryAfterSeconds = retryAfter
+        });
+    }
     [HttpGet("credentials")]
     [Authorize]
     public async Task<ActionResult> List()
@@ -55,12 +69,15 @@ public class WebAuthnController(WebAuthnService webAuthn) : ControllerBase
     [AllowAnonymous]
     public async Task<ActionResult> LoginOptions([FromBody] LoginOptionsBody? body)
     {
+        var key = RateKey("opts", body?.Login);
+        if (CheckThrottle(key) is { } limited) return limited;
         try
         {
             return Ok(await webAuthn.BeginAssertionAsync(body?.Login));
         }
         catch (Exception ex)
         {
+            rateLimiter.RecordFailure(key);
             return BadRequest(new { message = ex.Message });
         }
     }
@@ -69,12 +86,17 @@ public class WebAuthnController(WebAuthnService webAuthn) : ControllerBase
     [AllowAnonymous]
     public async Task<ActionResult> Login([FromBody] WebAuthnLoginBody body)
     {
+        var key = RateKey("assert");
+        if (CheckThrottle(key) is { } limited) return limited;
         try
         {
-            return Ok(await webAuthn.CompleteAssertionAsync(body.Assertion));
+            var res = await webAuthn.CompleteAssertionAsync(body.Assertion);
+            rateLimiter.Reset(key);
+            return Ok(res);
         }
         catch (Exception ex)
         {
+            rateLimiter.RecordFailure(key);
             return BadRequest(new { message = ex.Message });
         }
     }

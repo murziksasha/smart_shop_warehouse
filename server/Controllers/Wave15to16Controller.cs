@@ -18,6 +18,7 @@ public record CsvExportRequest(string? Q);
 [Authorize]
 [Route("api")]
 public class Wave15to16Controller(
+    SoftForTorg.Server.Data.AppDbContext db,
     HeldReceiptService held,
     CashBookService cashBook,
     SettlementService settlements,
@@ -78,6 +79,8 @@ public class Wave15to16Controller(
     [RequirePermission(Permissions.FinanceEdit, Permissions.PosUse)]
     public async Task<ActionResult> CashBookAdd([FromBody] CashBookIn body)
     {
+        if (!await User.CanAccessCenterAsync(db, UserId(), body.AccountingCenterId, Permissions.FinanceEdit))
+            return Forbid();
         try
         {
             return Ok(await cashBook.AddAsync(body.AccountingCenterId, body.Kind, body.Amount, body.Description, UserId()));
@@ -117,9 +120,7 @@ public class Wave15to16Controller(
     // ── Wave 15: products CSV export (filtered) ──
     [HttpGet("products/export.csv")]
     [RequirePermission(Permissions.ProductsView)]
-    public async Task<IActionResult> ExportProducts(
-        [FromServices] SoftForTorg.Server.Data.AppDbContext db,
-        [FromQuery] string? q)
+    public async Task<IActionResult> ExportProducts([FromQuery] string? q)
     {
         var query = db.Products.AsQueryable().Where(p => p.IsActive);
         if (!string.IsNullOrWhiteSpace(q))
@@ -132,10 +133,8 @@ public class Wave15to16Controller(
         var sb = new StringBuilder();
         sb.AppendLine("Barcode;Article;Name;Unit;PurchasePrice;RetailPrice;WholesalePrice;RequiresSerial");
         foreach (var p in list)
-            sb.AppendLine($"{p.Barcode};{p.Article};{Escape(p.Name)};{p.Unit};{p.PurchasePrice};{p.RetailPrice};{p.WholesalePrice};{(p.RequiresSerial ? 1 : 0)}");
+            sb.AppendLine($"{CsvUtil.Escape(p.Barcode)};{CsvUtil.Escape(p.Article)};{CsvUtil.Escape(p.Name)};{CsvUtil.Escape(p.Unit)};{p.PurchasePrice};{p.RetailPrice};{p.WholesalePrice};{(p.RequiresSerial ? 1 : 0)}");
         var bytes = Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes(sb.ToString())).ToArray();
         return File(bytes, "text/csv; charset=utf-8", $"products-{DateTime.UtcNow:yyyyMMdd}.csv");
     }
-
-    private static string Escape(string s) => "\"" + s.Replace("\"", "\"\"") + "\"";
 }

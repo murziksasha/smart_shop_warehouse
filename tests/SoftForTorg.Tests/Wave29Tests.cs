@@ -31,9 +31,9 @@ public class Wave29Tests
     }
 
     [Theory]
-    [InlineData(0, 50, 50)]
-    [InlineData(10, 50, 40)]
-    [InlineData(100, 50, 0)]
+    [InlineData(0, 50, 0)]
+    [InlineData(10, 50, 0)]
+    [InlineData(100, 50, 50)]
     public void Change_Calculation(decimal paid, decimal total, decimal expected)
     {
         var change = Math.Max(0, paid - total);

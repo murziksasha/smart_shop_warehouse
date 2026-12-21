@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
   api,
   type Product,
@@ -13,8 +13,9 @@ import {
 import { useAuth } from '../store/auth'
 import { EmptyState } from '../components/EmptyState'
 import { IconCash, IconMinus, IconPlus, IconPrinter, IconX } from '../components/Icons'
-import { PrintPreviewModal, buildReceiptPreviewHtml } from '../components/PrintPreviewModal'
+import { PrintPreviewModal } from '../components/PrintPreviewModal'
 import { confirmDialog } from '../components/ConfirmDialog'
+import { trapFocus } from '../lib/focusTrap'
 import { useBrand } from '../store/brand'
 import { track } from '../lib/telemetry'
 import { getStationPinSet, requestSoftLock } from '../components/SoftLock'
@@ -260,26 +261,24 @@ export function PosPage() {
     }
   }, [])
 
-  // Keep focus on scanner when not typing in another field
+  // Focus scanner once on mount (do not steal keyboard focus from POS buttons)
   useEffect(() => {
-    const keep = () => {
-      const el = document.activeElement as HTMLElement | null
-      if (!el) {
-        scanRef.current?.focus()
-        return
-      }
-      const tag = el.tagName
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable) return
-      if (el.closest('.pos-modal')) return
-      scanRef.current?.focus()
-    }
-    const t = window.setInterval(keep, 2500)
-    window.addEventListener('click', keep)
-    return () => {
-      clearInterval(t)
-      window.removeEventListener('click', keep)
-    }
+    scanRef.current?.focus()
   }, [])
+
+  const payModalRef = useRef<HTMLDivElement>(null)
+  const searchModalRef = useRef<HTMLDivElement>(null)
+  const navigate = useNavigate()
+
+  useEffect(() => {
+    if (!payDrawer || !payModalRef.current) return
+    return trapFocus(payModalRef.current)
+  }, [payDrawer])
+
+  useEffect(() => {
+    if (!showSearch || !searchModalRef.current) return
+    return trapFocus(searchModalRef.current)
+  }, [showSearch])
 
   // Fiscal status chip (wave 18)
   useEffect(() => {
@@ -543,10 +542,16 @@ export function PosPage() {
         void reprintLast()
       }
       if (e.key === 'Escape') {
-        setShowSearch(false)
-        if (cart.length && !(document.activeElement as HTMLElement)?.closest?.('.pos-modal')) {
-          setCart((prev) => prev.slice(0, -1))
+        if (payDrawer) {
+          setPayDrawer(null)
+          return
         }
+        if (showSearch) {
+          setShowSearch(false)
+          return
+        }
+        setScan('')
+        setError('')
       }
       if (e.key === '+' || e.key === '=') {
         if ((document.activeElement as HTMLElement)?.tagName === 'INPUT') return
@@ -1635,10 +1640,11 @@ export function PosPage() {
                 {online ? '● Онлайн' : '○ Офлайн'}
                 {offlineQueueLen > 0 ? ` · черга ${offlineQueueLen}` : ''}
               </div>
-              <div
+              <button
+                type="button"
                 className="pos-station-chip"
                 data-testid="pos-station-chip"
-                title="Код каси (sft_station_code) — quick items / multi-station"
+                title="Код каси (sft_station_code) — швидкі товари / станції"
                 onClick={() => {
                   const cur = localStorage.getItem('sft_station_code') || 'default'
                   const next = window.prompt('Код касової станції', cur)
@@ -1650,7 +1656,7 @@ export function PosPage() {
                 }}
               >
                 🖥 {stationCode}
-              </div>
+              </button>
               <div
                 className={`pos-fiscal-chip pos-fiscal-${fiscalChip.mode}${fiscalChip.lastError ? ' pos-fiscal-err' : ''}`}
                 title={fiscalChip.lastError || fiscalLabel}
@@ -1661,21 +1667,23 @@ export function PosPage() {
             </div>
           </div>
           <div className="pos-shift-actions">
-            <button
-              className="btn btn-ghost"
-              type="button"
-              onClick={() => (window.location.href = '/')}
-              title="Вийти з full-screen POS"
-            >
-              Офіс
-            </button>
+            {user?.roleCode !== 'cashier' && (
+              <button
+                className="btn btn-ghost"
+                type="button"
+                onClick={() => navigate('/')}
+                title="Вийти з повноекранної каси"
+              >
+                Офіс
+              </button>
+            )}
             {getStationPinSet() && (
               <button
                 className="btn btn-ghost"
                 type="button"
                 data-testid="pos-lock"
                 onClick={() => requestSoftLock()}
-                title="Soft-lock PIN"
+                title="PIN блокування каси"
               >
                 🔒
               </button>
@@ -1880,7 +1888,7 @@ export function PosPage() {
             className="btn btn-ghost"
             type="button"
             data-testid="pos-customer-display"
-            title="Customer display (agent)"
+            title="Дисплей покупця (агент)"
             onClick={() => {
               setCustomerDisplayOn((v) => {
                 localStorage.setItem('sft_customer_display', v ? '0' : '1')
@@ -1927,7 +1935,7 @@ export function PosPage() {
                 Поділитись
               </button>
               <button className="btn btn-danger" type="button" onClick={returnLast}>
-                Повернення
+                Повернути чек
               </button>
             </>
           )}
@@ -2513,9 +2521,16 @@ export function PosPage() {
       </aside>
 
       {payDrawer && (
-        <div className="pos-modal" onClick={() => setPayDrawer(null)} data-testid="pos-pay-drawer">
-          <div className="pos-modal-card pos-pay-drawer-card" onClick={(e) => e.stopPropagation()}>
-            <h3 style={{ marginTop: 0 }}>
+        <div
+          className="pos-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="pos-pay-title"
+          onClick={() => setPayDrawer(null)}
+          data-testid="pos-pay-drawer"
+        >
+          <div className="pos-modal-card pos-pay-drawer-card" ref={payModalRef} onClick={(e) => e.stopPropagation()}>
+            <h3 id="pos-pay-title" style={{ marginTop: 0 }}>
               {payDrawer === 'cash' ? 'Готівка' : payDrawer === 'card' ? 'Картка' : 'Змішана оплата'}
             </h3>
             <div className="pos-total money" style={{ fontSize: '2rem' }}>
@@ -2614,12 +2629,19 @@ export function PosPage() {
       )}
 
       {showSearch && (
-        <div className="pos-modal pos-search-modal" onClick={() => setShowSearch(false)}>
-          <div className="pos-modal-card pos-search-card" onClick={(e) => e.stopPropagation()}>
-            <h3 style={{ marginTop: 0 }}>Пошук товару (F2)</h3>
+        <div
+          className="pos-modal pos-search-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="pos-search-title"
+          onClick={() => setShowSearch(false)}
+        >
+          <div className="pos-modal-card pos-search-card" ref={searchModalRef} onClick={(e) => e.stopPropagation()}>
+            <h3 id="pos-search-title" style={{ marginTop: 0 }}>Пошук товару (F2)</h3>
             <div className="toolbar">
               <input
                 autoFocus
+                aria-label="Пошук товару"
                 value={searchQ}
                 onChange={(e) => setSearchQ(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), searchProducts())}
@@ -2663,8 +2685,7 @@ export function PosPage() {
         open={showPrintPreview}
         onClose={() => setShowPrintPreview(false)}
         title="Перегляд чека"
-        contentType="html"
-        content={buildReceiptPreviewHtml({
+        receipt={{
           shopName: brandName,
           number: lastSaleId ? lastSaleId.slice(0, 8) : undefined,
           lines:
@@ -2675,7 +2696,7 @@ export function PosPage() {
               sum: l.price * l.quantity * (1 - l.discountPercent / 100),
             })),
           total: lastReceipt?.total ?? total,
-        })}
+        }}
         onPrint={async () => {
           if (lastSaleId) await printReceipt(lastSaleId)
           setShowPrintPreview(false)

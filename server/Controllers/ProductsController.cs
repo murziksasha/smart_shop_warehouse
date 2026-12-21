@@ -278,6 +278,7 @@ public class ProductsController(AppDbContext db, PriceHistoryService priceHistor
     }
 
     [HttpGet("types")]
+    [RequirePermission(Permissions.ProductsView, Permissions.PosUse)]
     public async Task<ActionResult<List<object>>> Types()
     {
         var types = await db.ProductTypes.Where(t => t.IsActive).OrderBy(t => t.Name)
@@ -300,6 +301,7 @@ public class ProductsController(AppDbContext db, PriceHistoryService priceHistor
     }
 
     [HttpPut("types/{id:guid}")]
+    [RequirePermission(Permissions.ProductsEdit)]
     public async Task<ActionResult> UpdateType(Guid id, [FromBody] ProductTypeInput input)
     {
         var t = await db.ProductTypes.FindAsync(id);
@@ -310,6 +312,7 @@ public class ProductsController(AppDbContext db, PriceHistoryService priceHistor
     }
 
     [HttpDelete("types/{id:guid}")]
+    [RequirePermission(Permissions.ProductsEdit)]
     public async Task<ActionResult> DeleteType(Guid id)
     {
         var t = await db.ProductTypes.FindAsync(id);
@@ -320,6 +323,7 @@ public class ProductsController(AppDbContext db, PriceHistoryService priceHistor
     }
 
     [HttpGet("{id:guid}/price")]
+    [RequirePermission(Permissions.ProductsView, Permissions.PosUse, Permissions.DocumentsPost)]
     public async Task<ActionResult> ResolvePrice(
         Guid id,
         [FromQuery] decimal qty = 1,
@@ -339,6 +343,7 @@ public class ProductsController(AppDbContext db, PriceHistoryService priceHistor
     }
 
     [HttpGet("{id:guid}/bom")]
+    [RequirePermission(Permissions.ProductsView, Permissions.PosUse, Permissions.DocumentsPost)]
     public async Task<ActionResult> GetBom(Guid id)
     {
         var items = await db.BomComponents
@@ -359,6 +364,7 @@ public class ProductsController(AppDbContext db, PriceHistoryService priceHistor
     public record BomLineInput(Guid ComponentProductId, decimal Quantity);
 
     [HttpPut("{id:guid}/bom")]
+    [RequirePermission(Permissions.ProductsEdit)]
     public async Task<ActionResult> SetBom(Guid id, [FromBody] BomInput input)
     {
         if (await db.Products.FindAsync(id) is null) return NotFound();

@@ -5,7 +5,7 @@ import { useToast } from '../store/toast'
 import { onSessionEvent } from '../api/client'
 import { useOnline } from '../hooks/useOnline'
 import { useIdleTimeout } from '../hooks/useIdleTimeout'
-import { CommandPalette } from '../pages/Wave4Pages'
+import { CommandPalette } from './CommandPalette'
 import { ChangePasswordModal } from './ChangePasswordModal'
 import { OnboardingWizard } from './OnboardingWizard'
 import { ShortcutsHelp } from './ShortcutsHelp'
@@ -49,7 +49,7 @@ const navGroups: { title: string; workspace: WorkspaceId | WorkspaceId[]; items:
     workspace: 'pos',
     roles: ['cashier'],
     items: [
-      { to: '/pos', label: 'Каса (POS)', perm: 'pos.use' },
+      { to: '/pos', label: 'Каса', perm: 'pos.use' },
       { to: '/returns', label: 'Повернення', perm: 'pos.use' },
       { to: '/products', label: 'Товари (пошук)', perm: 'products.view' },
     ],
@@ -60,13 +60,13 @@ const navGroups: { title: string; workspace: WorkspaceId | WorkspaceId[]; items:
     roles: ['owner', 'admin', 'merchandiser', 'viewer'],
     items: [
       { to: '/', label: 'Огляд', end: true, roles: ['owner', 'admin', 'merchandiser', 'viewer'] },
-      { to: '/pos', label: 'Каса (POS)', perm: 'pos.use' },
+      { to: '/pos', label: 'Каса', perm: 'pos.use' },
       { to: '/products', label: 'Товари', perm: 'products.view' },
       { to: '/documents', label: 'Документи', perm: 'documents.view' },
       { to: '/warehouse', label: 'Склад', perm: 'warehouse.view' },
-      { to: '/reports', label: 'Звіти', perm: 'reports.view', roles: ['owner', 'admin', 'viewer'] },
-      { to: '/reports-ext', label: 'Звіти+', perm: 'reports.view', roles: ['owner', 'admin'] },
-      { to: '/finance', label: 'Фінанси', perm: 'finance.view', roles: ['owner', 'admin'] },
+      { to: '/reports', label: 'Звіти', perm: 'reports.view' },
+      { to: '/reports-ext', label: 'Звіти+', perm: 'reports.view' },
+      { to: '/finance', label: 'Фінанси', perm: 'finance.view' },
     ],
   },
   {
@@ -82,10 +82,10 @@ const navGroups: { title: string; workspace: WorkspaceId | WorkspaceId[]; items:
       { to: '/stock-limits', label: 'Мін. залишки', perm: 'warehouse.view' },
       { to: '/mobile/inventory', label: 'Моб. інвент.', perm: 'documents.post' },
       { to: '/supplier-orders', label: 'Зам. постачальнику', perm: 'documents.post' },
-      { to: '/store-orders', label: 'Замовлення точки', perm: 'documents.post', roles: ['owner', 'admin'] },
-      { to: '/invoices', label: 'Рахунки', perm: 'documents.post', roles: ['owner', 'admin'] },
-      { to: '/assembly', label: 'Комплектація', perm: 'documents.post', roles: ['owner', 'admin', 'merchandiser'] },
-      { to: '/returns', label: 'Повернення', perm: 'pos.use', roles: ['owner', 'admin'] },
+      { to: '/store-orders', label: 'Замовлення точки', perm: 'documents.post' },
+      { to: '/invoices', label: 'Рахунки', perm: 'documents.post' },
+      { to: '/assembly', label: 'Комплектація', perm: 'documents.post' },
+      { to: '/returns', label: 'Повернення', perm: 'documents.post' },
     ],
   },
   {
@@ -95,8 +95,8 @@ const navGroups: { title: string; workspace: WorkspaceId | WorkspaceId[]; items:
     items: [
       { to: '/network', label: 'Мережа', perm: 'network.manage' },
       { to: '/partners', label: 'Партнери', perm: 'partners.view' },
-      { to: '/crm', label: 'CRM', perm: 'partners.view', roles: ['owner', 'admin'] },
-      { to: '/marketing', label: 'Маркетинг', perm: 'partners.edit', roles: ['owner', 'admin'] },
+      { to: '/crm', label: 'CRM', perm: 'partners.view' },
+      { to: '/marketing', label: 'Маркетинг', perm: 'partners.edit' },
     ],
   },
   {
@@ -552,7 +552,7 @@ export function AppLayout() {
           {!railCollapsed && (
             <div>
               <div className="brand-name">{brand.name || 'Торг Софт'}</div>
-              <div className="brand-sub">SoftForTorg · v3.0</div>
+              <div className="brand-sub">SoftForTorg · v5.7</div>
             </div>
           )}
         </div>
@@ -911,7 +911,7 @@ export function AppLayout() {
         </ErrorBoundary>
       </main>
       <MobileBottomNav />
-      <CoachMarks />
+      {!showOnboarding && !pwdOpen && <CoachMarks />}
       <CommandPalette open={palette} onClose={() => setPalette(false)} />
       <ShortcutsHelp open={helpOpen} onClose={() => setHelpOpen(false)} />
       <ChangePasswordModal

@@ -61,22 +61,11 @@ public class SecurityTests
     [Fact]
     public void BackupSanitize_RejectsTraversal()
     {
-        // via reflection-free re-implementation check: only basename .db
-        static string? Sanitize(string? fileName)
-        {
-            if (string.IsNullOrWhiteSpace(fileName)) return null;
-            var name = Path.GetFileName(fileName.Trim());
-            if (string.IsNullOrWhiteSpace(name) || name is "." or ".."
-                || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
-                || !name.EndsWith(".db", StringComparison.OrdinalIgnoreCase))
-                return null;
-            return name;
-        }
-
-        Assert.Null(Sanitize("../etc/passwd"));
-        Assert.Null(Sanitize("..\\softfortorg.db"));
-        Assert.Null(Sanitize("note.txt"));
-        Assert.Equal("softfortorg-20260101.db", Sanitize("softfortorg-20260101.db"));
-        Assert.Equal("softfortorg-20260101.db", Sanitize("backups/softfortorg-20260101.db"));
+        Assert.Null(BackupService.SanitizeFileName("../etc/passwd"));
+        Assert.Null(BackupService.SanitizeFileName("..\\softfortorg.db"));
+        Assert.Null(BackupService.SanitizeFileName("bad;name.db"));
+        Assert.Null(BackupService.SanitizeFileName("note.txt"));
+        Assert.Equal("softfortorg-20260101.db", BackupService.SanitizeFileName("softfortorg-20260101.db"));
+        Assert.Equal("softfortorg-20260101.db", BackupService.SanitizeFileName("backups/softfortorg-20260101.db"));
     }
 }

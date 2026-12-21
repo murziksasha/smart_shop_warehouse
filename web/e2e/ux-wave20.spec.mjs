@@ -41,6 +41,7 @@ test.describe('Wave 20 UX', () => {
     const { token } = await apiLogin(request)
     await injectAuth(page, token)
     await page.goto(`${base}/`)
+    await expect(page.getByTestId('app-sidebar')).toBeVisible({ timeout: 15000 })
     await page.keyboard.press('Control+k')
     await expect(page.getByTestId('command-palette')).toBeVisible({ timeout: 5000 })
     await expect(page.getByTestId('command-palette-input')).toBeVisible()

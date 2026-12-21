@@ -64,6 +64,11 @@ public class UsersController(AppDbContext db) : ControllerBase
         var role = await db.Roles.FirstOrDefaultAsync(r => r.Code == request.RoleCode)
             ?? throw new InvalidOperationException("Роль не знайдено");
 
+        if ((string.Equals(role.Code, SoftForTorg.Shared.Roles.Owner, StringComparison.OrdinalIgnoreCase)
+             || string.Equals(role.Code, SoftForTorg.Shared.Roles.Admin, StringComparison.OrdinalIgnoreCase))
+            && !User.IsOwnerOrAdmin())
+            return Forbid();
+
         var user = new User
         {
             Login = request.Login.Trim(),
@@ -88,9 +93,19 @@ public class UsersController(AppDbContext db) : ControllerBase
         var role = await db.Roles.FirstOrDefaultAsync(r => r.Code == request.RoleCode)
             ?? throw new InvalidOperationException("Роль не знайдено");
 
+        var targetPrivileged = string.Equals(user.Role?.Code, SoftForTorg.Shared.Roles.Owner, StringComparison.OrdinalIgnoreCase)
+                               || string.Equals(user.Role?.Code, SoftForTorg.Shared.Roles.Admin, StringComparison.OrdinalIgnoreCase)
+                               || string.Equals(role.Code, SoftForTorg.Shared.Roles.Owner, StringComparison.OrdinalIgnoreCase)
+                               || string.Equals(role.Code, SoftForTorg.Shared.Roles.Admin, StringComparison.OrdinalIgnoreCase);
+        if (targetPrivileged && !User.IsOwnerOrAdmin())
+            return Forbid();
+
         user.DisplayName = request.DisplayName.Trim();
         user.RoleId = role.Id;
+        var deactivated = user.IsActive && !request.IsActive;
         user.IsActive = request.IsActive;
+        if (deactivated || !user.IsActive)
+            user.TokenVersion++;
         if (!string.IsNullOrWhiteSpace(request.Password))
         {
             var enforce = config.GetValue("Security:EnforcePasswordPolicy", true);

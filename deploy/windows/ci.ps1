@@ -6,7 +6,7 @@ Set-Location $root
 Write-Host "== SoftForTorg CI ==" -ForegroundColor Cyan
 Write-Host "Root: $root"
 
-Write-Host "`n[1/4] dotnet test" -ForegroundColor Yellow
+Write-Host "`n[1/5] dotnet test" -ForegroundColor Yellow
 dotnet test SoftForTorg.sln -c Release --nologo
 if ($LASTEXITCODE -ne 0) { throw "dotnet test failed" }
 
@@ -27,7 +27,7 @@ Pop-Location
 Write-Host "`n[5/5] optional e2e (set SFT_RUN_E2E=1)" -ForegroundColor Yellow
 if ($env:SFT_RUN_E2E -eq "1") {
   Push-Location web
-  npx.cmd playwright test e2e/ux-wave34-38.spec.mjs --reporter=line
+  npx.cmd playwright test --reporter=line
   if ($LASTEXITCODE -ne 0) { Pop-Location; throw "e2e failed" }
   Pop-Location
 } else {

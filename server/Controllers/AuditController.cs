@@ -127,11 +127,5 @@ public class AuditController(AppDbContext db) : ControllerBase
         return query;
     }
 
-    static string Csv(string? s)
-    {
-        if (string.IsNullOrEmpty(s)) return "";
-        if (s.Contains(';') || s.Contains('"') || s.Contains('\n'))
-            return "\"" + s.Replace("\"", "\"\"") + "\"";
-        return s;
-    }
+    static string Csv(string? s) => SoftForTorg.Server.Services.CsvUtil.Escape(s);
 }

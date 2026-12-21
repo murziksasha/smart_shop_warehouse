@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -12,9 +13,11 @@ namespace SoftForTorg.Server.Controllers;
 [ApiController]
 [Authorize]
 [Route("api/prro")]
-public class PrroController(PrroService prro, AppDbContext db) : ControllerBase
+public class PrroController(PrroService prro, AppDbContext db, AuditService audit) : ControllerBase
 {
     private const string SecretMask = "********";
+    private Guid? UserId() =>
+        Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub"), out var id) ? id : null;
 
     [HttpGet("settings")]
     [RequirePermission(Permissions.SettingsManage, Permissions.FiscalUse, Permissions.PosUse)]
@@ -35,6 +38,8 @@ public class PrroController(PrroService prro, AppDbContext db) : ControllerBase
         if (IsMaskedOrEmpty(settings.CashierPin))
             settings.CashierPin = current.CashierPin;
         var saved = await prro.SaveSettingsAsync(settings);
+        await audit.LogAsync(UserId(), "prro.settings", "PrroSettings", saved.Id.ToString(),
+            $"provider={saved.Provider};live={saved.LiveMode};block={saved.BlockSaleOnFiscalFail}");
         return Ok(MaskSecrets(saved));
     }
 
@@ -52,6 +57,8 @@ public class PrroController(PrroService prro, AppDbContext db) : ControllerBase
         if (doc is null) return NotFound();
         var fr = await prro.TryFiscalizeAsync(doc, isReturn);
         await db.SaveChangesAsync();
+        await audit.LogAsync(UserId(), "prro.fiscalize", "Document", doc.Id.ToString(),
+            $"status={fr?.Status};return={isReturn}");
         if (fr is null)
             return Ok(new { message = "пРРО вимкнено або auto-fiscalize off", fiscalStatus = doc.FiscalStatus });
         if (fr.Status == SoftForTorg.Shared.FiscalStatus.Failed)
@@ -80,6 +87,7 @@ public class PrroController(PrroService prro, AppDbContext db) : ControllerBase
         s.BonusPercent,
         s.ApiBaseUrl,
         s.LiveMode,
+        s.BlockSaleOnFiscalFail,
         cashierPin = string.IsNullOrEmpty(s.CashierPin) ? "" : SecretMask,
         hasCashierPin = !string.IsNullOrEmpty(s.CashierPin),
         s.CashierLogin

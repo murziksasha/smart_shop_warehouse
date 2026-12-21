@@ -93,6 +93,7 @@ public class Wave17Controller(
     }
 
     [HttpPatch("marketplace/orders/{id:guid}/status")]
+    [RequirePermission(Permissions.IntegrationsManage, Permissions.DocumentsPost)]
     public async Task<ActionResult> MpStatus(Guid id, [FromBody] StatusIn input)
     {
         try { return Ok(await market.SetStatusAsync(id, input.Status)); }

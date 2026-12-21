@@ -427,6 +427,11 @@ public class Wave34to38Controller(
         var role = await db.Roles.FirstOrDefaultAsync(r => r.Code == tpl.RoleCode);
         if (role is null) return BadRequest(new { message = $"Роль {tpl.RoleCode} відсутня" });
 
+        if ((string.Equals(role.Code, Roles.Owner, StringComparison.OrdinalIgnoreCase)
+             || string.Equals(role.Code, Roles.Admin, StringComparison.OrdinalIgnoreCase))
+            && !User.IsOwnerOrAdmin())
+            return Forbid();
+
         var enforce = config.GetValue("Security:EnforcePasswordPolicy", true);
         var pwdErr = PasswordPolicy.Validate(body.Password, allowWeakDev: !enforce);
         if (pwdErr is not null) return BadRequest(new { message = pwdErr });

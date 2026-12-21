@@ -50,6 +50,8 @@ public class CashController(CashShiftService shifts, ReportService reports, AppD
     [HttpPost("shift/open")]
     public async Task<ActionResult<CashShiftDto>> Open([FromBody] OpenShiftRequest request)
     {
+        if (!await User.CanAccessCenterAsync(db, GetUserId(), request.AccountingCenterId, Permissions.ReportsView))
+            return Forbid();
         try
         {
             var shift = await shifts.OpenAsync(request.AccountingCenterId, GetUserId(), request.OpeningCash);
@@ -64,6 +66,10 @@ public class CashController(CashShiftService shifts, ReportService reports, AppD
     [HttpPost("shift/{id:guid}/close")]
     public async Task<ActionResult<CashShiftDto>> Close(Guid id, [FromBody] CloseShiftRequest request)
     {
+        var existing = await db.CashShifts.AsNoTracking().FirstOrDefaultAsync(s => s.Id == id);
+        if (existing is null) return NotFound(new { message = "Зміну не знайдено" });
+        if (!await User.CanMutateShiftAsync(db, GetUserId(), existing, Permissions.ReportsView))
+            return Forbid();
         try
         {
             var shift = await shifts.CloseAsync(id, GetUserId(), request.ClosingCash);
@@ -78,6 +84,10 @@ public class CashController(CashShiftService shifts, ReportService reports, AppD
     [HttpGet("shift/{id:guid}/report")]
     public async Task<ActionResult> ShiftReport(Guid id)
     {
+        var existing = await db.CashShifts.AsNoTracking().FirstOrDefaultAsync(s => s.Id == id);
+        if (existing is null) return NotFound(new { message = "Зміну не знайдено" });
+        if (!await User.CanAccessCenterAsync(db, GetUserId(), existing.AccountingCenterId, Permissions.ReportsView))
+            return Forbid();
         try
         {
             return Ok(await reports.ShiftReportAsync(id));

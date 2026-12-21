@@ -345,6 +345,7 @@ public class OfflineQueueItem
     public Guid Id { get; set; } = Guid.NewGuid();
     public string ClientKey { get; set; } = ""; // idempotency
     public string PayloadJson { get; set; } = "";
+    public Guid? UserId { get; set; }
     public OfflineQueueStatus Status { get; set; } = OfflineQueueStatus.Pending;
     public string? Error { get; set; }
     public Guid? ResultDocumentId { get; set; }

@@ -78,9 +78,22 @@ public class Wave53Controller(AppDbContext db, PeriodService periods) : Controll
             })
             .ToListAsync();
 
+        var settledRows = await db.PartnerSettlements.AsNoTracking()
+            .Where(s => s.Kind == "to_supplier")
+            .Select(s => new { s.PartnerId, s.Amount })
+            .ToListAsync();
+        var settled = settledRows
+            .GroupBy(s => s.PartnerId)
+            .ToDictionary(g => g.Key, g => g.Sum(x => x.Amount));
+
         var byPartner = docs
             .GroupBy(d => d.PartnerId!.Value)
-            .Select(g => new { PartnerId = g.Key, payable = g.Sum(x => Math.Max(0, x.due)) })
+            .Select(g =>
+            {
+                settled.TryGetValue(g.Key, out var paidSettle);
+                var rawDue = g.Sum(x => Math.Max(0, x.due));
+                return new { PartnerId = g.Key, payable = Math.Max(0, rawDue - paidSettle) };
+            })
             .Where(x => x.payable > 0.01m)
             .OrderByDescending(x => x.payable)
             .Take(take)

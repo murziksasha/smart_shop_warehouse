@@ -59,14 +59,15 @@ public class AuthService(AppDbContext db, JwtOptions jwt, IConfiguration config,
             if (!codeOk)
             {
                 // Wave 32: try recovery code (XXXX-XXXX)
-                if (!await TryConsumeRecoveryCodeAsync(user, request.TotpCode!))
+                if (!TryConsumeRecoveryCode(user, request.TotpCode!))
                     return null; // wrong code
                 await db.SaveChangesAsync();
             }
         }
 
-        // Auto-flag demo passwords
-        if (PasswordPolicy.IsDefaultDemoPassword(user.Login, request.Password) && !user.MustChangePassword)
+        var enforce = config.GetValue("Security:EnforcePasswordPolicy", true);
+        // Auto-flag demo passwords when policy is enforced
+        if (enforce && PasswordPolicy.IsDefaultDemoPassword(user.Login, request.Password) && !user.MustChangePassword)
         {
             user.MustChangePassword = true;
             await db.SaveChangesAsync();
@@ -78,7 +79,9 @@ public class AuthService(AppDbContext db, JwtOptions jwt, IConfiguration config,
 
         var permissions = ParsePermissions(user.Role!.PermissionsJson);
         var token = CreateToken(user, permissions);
-        return new LoginResponse(token, ToDto(user, permissions), user.MustChangePassword, false);
+        var dto = ToDto(user, permissions);
+        if (!enforce) dto = dto with { MustChangePassword = false };
+        return new LoginResponse(token, dto, dto.MustChangePassword, false);
     }
 
     public async Task<object?> BeginTotpSetupAsync(Guid userId)
@@ -118,7 +121,7 @@ public class AuthService(AppDbContext db, JwtOptions jwt, IConfiguration config,
         {
             var plain = secrets.Unprotect(user.TotpSecret) ?? user.TotpSecret;
             var okCode = !string.IsNullOrWhiteSpace(code) && TotpService.Verify(plain, code!);
-            var okRecovery = !okCode && !string.IsNullOrWhiteSpace(code) && await TryConsumeRecoveryCodeAsync(user, code!);
+            var okRecovery = !okCode && !string.IsNullOrWhiteSpace(code) && TryConsumeRecoveryCode(user, code!);
             if (!okCode && !okRecovery)
                 return (false, "Потрібен код 2FA або recovery");
         }
@@ -176,7 +179,7 @@ public class AuthService(AppDbContext db, JwtOptions jwt, IConfiguration config,
     static string NormalizeRecovery(string code) =>
         code.Trim().Replace(" ", "").Replace("-", "").ToLowerInvariant();
 
-    async Task<bool> TryConsumeRecoveryCodeAsync(User user, string code)
+    bool TryConsumeRecoveryCode(User user, string code)
     {
         if (string.IsNullOrEmpty(user.TotpRecoveryHashesJson)) return false;
         string[]? hashes;
@@ -211,7 +214,10 @@ public class AuthService(AppDbContext db, JwtOptions jwt, IConfiguration config,
     {
         var user = await db.Users.Include(u => u.Role).FirstOrDefaultAsync(u => u.Id == userId);
         if (user is null) return null;
-        return ToDto(user, ParsePermissions(user.Role!.PermissionsJson));
+        var dto = ToDto(user, ParsePermissions(user.Role!.PermissionsJson));
+        if (!config.GetValue("Security:EnforcePasswordPolicy", true))
+            dto = dto with { MustChangePassword = false };
+        return dto;
     }
 
     public async Task<(bool Ok, string? Error, LoginResponse? Relogin)> ChangePasswordAsync(
@@ -255,7 +261,7 @@ public class AuthService(AppDbContext db, JwtOptions jwt, IConfiguration config,
     public async Task<int?> GetTokenVersionAsync(Guid userId)
     {
         return await db.Users.AsNoTracking()
-            .Where(u => u.Id == userId)
+            .Where(u => u.Id == userId && u.IsActive)
             .Select(u => (int?)u.TokenVersion)
             .FirstOrDefaultAsync();
     }

@@ -7,12 +7,25 @@ namespace SoftForTorg.Server.Data;
 
 public static class DbSeeder
 {
-    public const string SchemaVersion = "23";
+    public const string SchemaVersion = "24";
 
     public static async Task SeedAsync(AppDbContext db)
     {
         if (await db.Users.AnyAsync())
         {
+            if (!await db.Roles.AnyAsync(r => r.Code == Roles.Viewer))
+            {
+                db.Roles.Add(new Role
+                {
+                    Code = Roles.Viewer,
+                    Name = "Спостерігач",
+                    PermissionsJson = JsonSerializer.Serialize(new[]
+                    {
+                        Permissions.ReportsView, Permissions.ProductsView, Permissions.WarehouseView, Permissions.DocumentsView
+                    })
+                });
+                await db.SaveChangesAsync();
+            }
             // ensure PRRO settings exist
             if (!await db.PrroSettings.AnyAsync())
             {
@@ -94,7 +107,16 @@ public static class DbSeeder
                 Permissions.ReportsView, Permissions.NetworkManage
             })
         };
-        db.Roles.AddRange(ownerRole, cashierRole, merchRole);
+        var viewerRole = new Role
+        {
+            Code = Roles.Viewer,
+            Name = "Спостерігач",
+            PermissionsJson = JsonSerializer.Serialize(new[]
+            {
+                Permissions.ReportsView, Permissions.ProductsView, Permissions.WarehouseView, Permissions.DocumentsView
+            })
+        };
+        db.Roles.AddRange(ownerRole, cashierRole, merchRole, viewerRole);
 
         db.Users.Add(new User
         {
@@ -318,7 +340,11 @@ public static class DbSeeder
             EmailFrom = "noreply@softfortorg.local"
         });
 
-        db.SchemaMeta.Add(new SchemaMeta { Key = "version", Value = SchemaVersion });
+        var meta = await db.SchemaMeta.FirstOrDefaultAsync(s => s.Key == "version");
+        if (meta is null)
+            db.SchemaMeta.Add(new SchemaMeta { Key = "version", Value = SchemaVersion });
+        else
+            meta.Value = SchemaVersion;
 
         await db.SaveChangesAsync();
     }

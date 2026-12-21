@@ -103,6 +103,19 @@ public class DocumentService(
         var warehouse = await db.Warehouses.FindAsync(request.WarehouseId)
             ?? throw new InvalidOperationException("Склад не знайдено.");
 
+        if (request.PaidCash < 0 || request.PaidCard < 0 || request.PaidBonus < 0 || request.PaidGiftCert < 0)
+            throw new InvalidOperationException("Суми оплати не можуть бути від'ємними.");
+
+        if (request.CashShiftId.HasValue)
+        {
+            var shift = await db.CashShifts.AsNoTracking().FirstOrDefaultAsync(s => s.Id == request.CashShiftId.Value)
+                ?? throw new InvalidOperationException("Касову зміну не знайдено.");
+            if (!shift.IsOpen)
+                throw new InvalidOperationException("Касова зміна вже закрита.");
+            if (shift.AccountingCenterId != warehouse.AccountingCenterId)
+                throw new InvalidOperationException("Касова зміна належить іншому центру обліку.");
+        }
+
         if (request.Type is DocumentType.Transfer or DocumentType.StoreOrder)
         {
             if (!request.TargetWarehouseId.HasValue)
@@ -154,6 +167,10 @@ public class DocumentService(
             var allowZeroQty = request.Type is DocumentType.Inventory or DocumentType.Revaluation;
             if (input.Quantity < 0 || (!allowZeroQty && input.Quantity <= 0))
                 throw new InvalidOperationException($"Некоректна кількість для «{product.Name}».");
+            if (input.Price < 0 || input.PurchasePrice < 0)
+                throw new InvalidOperationException($"Ціна не може бути від'ємною для «{product.Name}».");
+            if (input.DiscountPercent is < 0 or > 100)
+                throw new InvalidOperationException($"Знижка має бути від 0 до 100% для «{product.Name}».");
 
             var price = input.Price;
             var discount = input.DiscountPercent;
@@ -252,8 +269,100 @@ public class DocumentService(
         if (sale.Type != DocumentType.Sale || sale.Status != DocumentStatus.Posted)
             throw new InvalidOperationException("Повернення можливе лише з проведеної реалізації.");
 
-        var lines = partialLines ?? sale.Lines.Select(l => new DocumentLineInput(
-            l.ProductId, l.Quantity, l.Price, l.PurchasePrice, l.DiscountPercent)).ToList();
+        var prevReturns = await db.Documents.AsNoTracking()
+            .Include(d => d.Lines)
+            .Where(d => d.RelatedDocumentId == saleId
+                        && d.Type == DocumentType.CustomerReturn
+                        && d.Status != DocumentStatus.Cancelled)
+            .ToListAsync();
+
+        var soldByProd = sale.Lines
+            .GroupBy(l => l.ProductId)
+            .ToDictionary(g => g.Key, g => g.Sum(x => x.Quantity));
+        var returnedByProd = prevReturns
+            .SelectMany(r => r.Lines)
+            .GroupBy(l => l.ProductId)
+            .ToDictionary(g => g.Key, g => g.Sum(x => x.Quantity));
+
+        static List<string> ParseSerialsJson(string? json)
+        {
+            if (string.IsNullOrWhiteSpace(json)) return [];
+            try { return System.Text.Json.JsonSerializer.Deserialize<List<string>>(json) ?? []; }
+            catch { return []; }
+        }
+
+        var returnedSerials = prevReturns
+            .SelectMany(r => r.Lines)
+            .SelectMany(l => ParseSerialsJson(l.SerialsJson))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        List<DocumentLineInput> lines;
+        if (partialLines is null || partialLines.Count == 0)
+        {
+            lines = [];
+            foreach (var l in sale.Lines)
+            {
+                var sold = soldByProd.GetValueOrDefault(l.ProductId, 0m);
+                var prev = returnedByProd.GetValueOrDefault(l.ProductId, 0m);
+                var avail = sold - prev;
+                if (avail <= 0) continue;
+                var takeQty = Math.Min(l.Quantity, avail);
+                returnedByProd[l.ProductId] = prev + takeQty;
+                var serials = ParseSerialsJson(l.SerialsJson)
+                    .Where(s => !returnedSerials.Contains(s))
+                    .Take((int)Math.Ceiling(takeQty))
+                    .ToList();
+                foreach (var s in serials) returnedSerials.Add(s);
+                lines.Add(new DocumentLineInput(
+                    l.ProductId, takeQty, l.Price, l.PurchasePrice, l.DiscountPercent,
+                    serials.Count > 0 ? serials : null));
+            }
+            if (lines.Count == 0)
+                throw new InvalidOperationException("Усі позиції цієї реалізації вже повернено.");
+        }
+        else
+        {
+            var requestedByProd = new Dictionary<Guid, decimal>();
+            lines = [];
+            foreach (var p in partialLines)
+            {
+                if (p.Quantity <= 0)
+                    throw new InvalidOperationException("Кількість для повернення має бути > 0.");
+                var orig = sale.Lines.FirstOrDefault(l => l.ProductId == p.ProductId)
+                    ?? throw new InvalidOperationException("Товар відсутній у вихідній реалізації.");
+                var sold = soldByProd.GetValueOrDefault(p.ProductId, 0m);
+                var prev = returnedByProd.GetValueOrDefault(p.ProductId, 0m);
+                var reqSum = requestedByProd.GetValueOrDefault(p.ProductId, 0m) + p.Quantity;
+                if (prev + reqSum > sold + 0.0001m)
+                    throw new InvalidOperationException($"Перевищено залишок до повернення по «{orig.Product?.Name ?? p.ProductId.ToString()}».");
+                requestedByProd[p.ProductId] = reqSum;
+
+                var serials = p.Serials;
+                if ((serials is null || serials.Count == 0) && orig.Product?.RequiresSerial == true)
+                {
+                    serials = ParseSerialsJson(orig.SerialsJson)
+                        .Where(s => !returnedSerials.Contains(s))
+                        .Take((int)Math.Ceiling(p.Quantity))
+                        .ToList();
+                    foreach (var s in serials) returnedSerials.Add(s);
+                }
+                lines.Add(new DocumentLineInput(
+                    p.ProductId,
+                    p.Quantity,
+                    p.Price > 0 ? p.Price : orig.Price,
+                    orig.PurchasePrice,
+                    p.DiscountPercent != 0 ? p.DiscountPercent : orig.DiscountPercent,
+                    serials));
+            }
+        }
+
+        var returnTotal = lines.Sum(l => Math.Round(l.Price * l.Quantity * (1 - l.DiscountPercent / 100m), 2, MidpointRounding.AwayFromZero));
+        var saleNetCash = Math.Min(sale.PaidCash, Math.Max(0m, sale.TotalAmount - sale.PaidCard - sale.PaidBonus - sale.PaidGiftCert));
+        var ratio = sale.TotalAmount > 0 ? Math.Min(1m, returnTotal / sale.TotalAmount) : 1m;
+        var retCash = Math.Round(saleNetCash * ratio, 2, MidpointRounding.AwayFromZero);
+        var retCard = Math.Round(sale.PaidCard * ratio, 2, MidpointRounding.AwayFromZero);
+        if (retCash + retCard > returnTotal)
+            retCash = Math.Max(0m, returnTotal - retCard);
 
         var comment = $"Повернення по {sale.Number}";
         if (!string.IsNullOrWhiteSpace(reason))
@@ -268,8 +377,8 @@ public class DocumentService(
             null,
             comment,
             lines,
-            sale.PaidCash,
-            sale.PaidCard,
+            retCash,
+            retCard,
             PostImmediately: true
         ), userId);
     }
@@ -280,8 +389,13 @@ public class DocumentService(
             ?? throw new InvalidOperationException("Рахунок не знайдено.");
         if (doc.Type != DocumentType.Invoice)
             throw new InvalidOperationException("Це не рахунок.");
+        if (doc.Status == DocumentStatus.Cancelled)
+            throw new InvalidOperationException("Скасований рахунок не можна зарезервувати.");
         if (doc.Status == DocumentStatus.Posted && doc.InvoiceStage is InvoiceStage.Reserved or InvoiceStage.PartiallyShipped or InvoiceStage.Shipped)
             throw new InvalidOperationException("Рахунок уже зарезервовано/відвантажено.");
+
+        await periods.EnsureNotClosedAsync(doc.DocumentDate);
+        await periods.EnsureNotClosedAsync(DateTime.UtcNow);
 
         doc.InvoiceStage = InvoiceStage.Reserved;
         if (doc.Status == DocumentStatus.Draft)
@@ -289,8 +403,19 @@ public class DocumentService(
             return await PostAsync(doc.Id, userId, skipFiscal: true);
         }
 
-        await stock.ApplyDocumentAsync(doc);
-        await db.SaveChangesAsync();
+        await using var tx = await db.Database.BeginTransactionAsync();
+        try
+        {
+            await stock.ApplyDocumentAsync(doc);
+            await db.SaveChangesAsync();
+            await tx.CommitAsync();
+        }
+        catch
+        {
+            await tx.RollbackAsync();
+            throw;
+        }
+        await audit.LogAsync(userId, "reserve", "Document", doc.Id.ToString(), doc.Number);
         return (await GetAsync(doc.Id))!;
     }
 
@@ -326,8 +451,15 @@ public class DocumentService(
 
     public async Task<DocumentDto> MarkInvoicePaidAsync(Guid invoiceId, Guid userId, decimal paidCash, decimal paidCard)
     {
+        if (paidCash < 0 || paidCard < 0 || (paidCash == 0 && paidCard == 0))
+            throw new InvalidOperationException("Сума оплати має бути > 0.");
         var invoice = await db.Documents.FindAsync(invoiceId)
             ?? throw new InvalidOperationException("Рахунок не знайдено.");
+        if (invoice.Type != DocumentType.Invoice || invoice.Status != DocumentStatus.Posted)
+            throw new InvalidOperationException("Оплатити можна лише проведений рахунок.");
+        if (invoice.InvoiceStage == InvoiceStage.Cancelled)
+            throw new InvalidOperationException("Рахунок скасовано.");
+        await periods.EnsureNotClosedAsync(DateTime.UtcNow);
         invoice.PaidCash += paidCash;
         invoice.PaidCard += paidCard;
         var paid = invoice.PaidCash + invoice.PaidCard + invoice.PaidBonus + invoice.PaidGiftCert;
@@ -349,9 +481,15 @@ public class DocumentService(
             throw new InvalidOperationException("Документ уже скасовано.");
 
         await periods.EnsureNotClosedAsync(doc.PostedAt ?? doc.DocumentDate);
+        await periods.EnsureNotClosedAsync(DateTime.UtcNow);
 
         if (doc.Status == DocumentStatus.Draft)
         {
+            var claimedDraft = await db.Documents
+                .Where(d => d.Id == documentId && d.Status == DocumentStatus.Draft)
+                .ExecuteUpdateAsync(s => s.SetProperty(d => d.Status, DocumentStatus.Cancelled));
+            if (claimedDraft == 0)
+                throw new InvalidOperationException("Документ уже змінено.");
             doc.Status = DocumentStatus.Cancelled;
             doc.Comment = $"{doc.Comment} | Скасовано: {reason}".Trim(' ', '|');
             await db.SaveChangesAsync();
@@ -368,7 +506,95 @@ public class DocumentService(
         await using var tx = await db.Database.BeginTransactionAsync();
         try
         {
+            var claimed = await db.Documents
+                .Where(d => d.Id == documentId && d.Status == DocumentStatus.Posted)
+                .ExecuteUpdateAsync(s => s.SetProperty(d => d.Status, DocumentStatus.Cancelled));
+            if (claimed == 0)
+                throw new InvalidOperationException("Документ уже скасовано або змінено.");
+
             await stock.ReverseDocumentAsync(doc);
+
+            if (doc.PartnerId.HasValue && (doc.BonusEarned > 0 || doc.PaidBonus > 0))
+            {
+                var partner = await db.Partners.FindAsync(doc.PartnerId.Value);
+                if (partner is not null)
+                {
+                    if (doc.BonusEarned > 0)
+                    {
+                        partner.BonusBalance = Math.Max(0m, partner.BonusBalance - doc.BonusEarned);
+                        db.BonusLedgers.Add(new BonusLedger
+                        {
+                            PartnerId = partner.Id,
+                            DocumentId = doc.Id,
+                            Amount = -doc.BonusEarned,
+                            Reason = $"Сторно нарахування по {doc.Number}"
+                        });
+                    }
+                    if (doc.PaidBonus > 0)
+                    {
+                        partner.BonusBalance += doc.PaidBonus;
+                        db.BonusLedgers.Add(new BonusLedger
+                        {
+                            PartnerId = partner.Id,
+                            DocumentId = doc.Id,
+                            Amount = doc.PaidBonus,
+                            Reason = $"Повернення списаних бонусів по {doc.Number}"
+                        });
+                    }
+                }
+            }
+
+            if (doc.PaidGiftCert > 0 && !string.IsNullOrWhiteSpace(doc.Comment))
+            {
+                var m = System.Text.RegularExpressions.Regex.Match(doc.Comment, @"\|?GC:([^:|]+):");
+                if (m.Success)
+                {
+                    var cert = await db.GiftCertificates.FirstOrDefaultAsync(c => c.Code == m.Groups[1].Value);
+                    if (cert is not null)
+                    {
+                        cert.Balance += doc.PaidGiftCert;
+                        if (cert.Balance > 0 && cert.Status == GiftCertStatus.Redeemed)
+                            cert.Status = GiftCertStatus.Active;
+                    }
+                }
+            }
+
+            if (doc.Type == DocumentType.Sale)
+            {
+                var soldSerials = await db.SerialNumbers.Where(s => s.SaleDocumentId == doc.Id).ToListAsync();
+                foreach (var sn in soldSerials)
+                {
+                    sn.Status = SerialStatus.InStock;
+                    sn.SoldAt = null;
+                    sn.SaleDocumentId = null;
+                }
+                if (doc.FiscalStatus == FiscalStatus.Fiscalized)
+                {
+                    var fr = await prro.TryFiscalizeAsync(doc, isReturn: true);
+                    await prro.EnsureFiscalOkOrThrowAsync(fr, isReturn: true);
+                }
+            }
+
+            if (doc.Type == DocumentType.InvoiceShipment && doc.RelatedDocumentId.HasValue)
+            {
+                var inv = await db.Documents.Include(d => d.Lines)
+                    .FirstOrDefaultAsync(d => d.Id == doc.RelatedDocumentId.Value);
+                if (inv is not null)
+                {
+                    foreach (var line in doc.Lines)
+                    {
+                        var invLine = inv.Lines.FirstOrDefault(l => l.ProductId == line.ProductId);
+                        if (invLine is not null)
+                            invLine.ShippedQuantity = Math.Max(0m, invLine.ShippedQuantity - line.Quantity);
+                    }
+                    var allShipped = inv.Lines.All(l => l.ShippedQuantity >= l.Quantity);
+                    var anyShipped = inv.Lines.Any(l => l.ShippedQuantity > 0);
+                    inv.InvoiceStage = allShipped ? InvoiceStage.Shipped
+                        : anyShipped ? InvoiceStage.PartiallyShipped
+                        : InvoiceStage.Reserved;
+                }
+            }
+
             doc.Status = DocumentStatus.Cancelled;
             if (doc.Type == DocumentType.Invoice)
                 doc.InvoiceStage = InvoiceStage.Cancelled;
@@ -410,16 +636,37 @@ public class DocumentService(
         if (doc.Status != DocumentStatus.Draft)
             throw new InvalidOperationException("Провести можна лише чернетку.");
 
+        if (doc.Type == DocumentType.Sale)
+        {
+            var effectiveBonus = Math.Max(doc.PaidBonus, paidBonus);
+            var effectiveGift = Math.Max(doc.PaidGiftCert, paidGiftCert);
+            var totalPaid = doc.PaidCash + doc.PaidCard + effectiveBonus + effectiveGift;
+            if (doc.TotalAmount > 0 && totalPaid + 0.01m < doc.TotalAmount)
+                throw new InvalidOperationException("Сума оплати менша за суму чека.");
+        }
+
+        await periods.EnsureNotClosedAsync(doc.DocumentDate);
         await periods.EnsureNotClosedAsync(DateTime.UtcNow);
 
+        FiscalReceipt? failedFiscal = null;
+        var now = DateTime.UtcNow;
         await using var tx = await db.Database.BeginTransactionAsync();
         try
         {
+            var claimed = await db.Documents
+                .Where(d => d.Id == documentId && d.Status == DocumentStatus.Draft)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(d => d.Status, DocumentStatus.Posted)
+                    .SetProperty(d => d.PostedAt, now)
+                    .SetProperty(d => d.PostedByUserId, userId));
+            if (claimed == 0)
+                throw new InvalidOperationException("Документ уже проведено або скасовано.");
+
             if (doc.Type == DocumentType.Invoice)
                 doc.InvoiceStage = InvoiceStage.Reserved;
 
             doc.Status = DocumentStatus.Posted;
-            doc.PostedAt = DateTime.UtcNow;
+            doc.PostedAt = now;
             doc.PostedByUserId = userId;
 
             if (paidBonus > 0)
@@ -440,12 +687,14 @@ public class DocumentService(
                 if (!skipFiscal)
                 {
                     var fr = await prro.TryFiscalizeAsync(doc, isReturn: false);
+                    failedFiscal = fr;
                     await prro.EnsureFiscalOkOrThrowAsync(fr, isReturn: false);
                 }
             }
             else if (doc.Type == DocumentType.CustomerReturn && !skipFiscal)
             {
                 var fr = await prro.TryFiscalizeAsync(doc, isReturn: true);
+                failedFiscal = fr;
                 await prro.EnsureFiscalOkOrThrowAsync(fr, isReturn: true);
             }
 
@@ -455,6 +704,8 @@ public class DocumentService(
         catch
         {
             await tx.RollbackAsync();
+            if (failedFiscal?.Status == FiscalStatus.Failed)
+                await prro.PersistFailedReceiptAfterRollbackAsync(failedFiscal);
             throw;
         }
 

@@ -131,8 +131,7 @@ public class TelemetryIngestService(IConfiguration config, ILogger<TelemetryInge
         {
             total,
             files = files.Select(f => new { name = Path.GetFileName(f), size = new FileInfo(f).Length }),
-            top,
-            path = RootDir
+            top
         };
     }
 }

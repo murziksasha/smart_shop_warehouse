@@ -253,10 +253,14 @@ public class StockAndPricingTests
         });
         await db.SaveChangesAsync();
 
+        var secrets = new SecretProtector(
+            new Microsoft.Extensions.Configuration.ConfigurationBuilder().AddInMemoryCollection().Build(),
+            new JwtOptions { Key = "unit-test-secret-key-at-least-32-chars!!" });
         var prro = new PrroService(
             db,
             new IPrroProvider[] { new MockPrroProvider() },
-            Microsoft.Extensions.Logging.Abstractions.NullLogger<PrroService>.Instance);
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<PrroService>.Instance,
+            secrets);
 
         var fr = new FiscalReceipt
         {
@@ -282,10 +286,14 @@ public class StockAndPricingTests
         });
         await db.SaveChangesAsync();
 
+        var secrets = new SecretProtector(
+            new Microsoft.Extensions.Configuration.ConfigurationBuilder().AddInMemoryCollection().Build(),
+            new JwtOptions { Key = "unit-test-secret-key-at-least-32-chars!!" });
         var prro = new PrroService(
             db,
             new IPrroProvider[] { new MockPrroProvider() },
-            Microsoft.Extensions.Logging.Abstractions.NullLogger<PrroService>.Instance);
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<PrroService>.Instance,
+            secrets);
 
         var fr = new FiscalReceipt { Status = FiscalStatus.Failed, Error = "x" };
         await prro.EnsureFiscalOkOrThrowAsync(fr); // must not throw

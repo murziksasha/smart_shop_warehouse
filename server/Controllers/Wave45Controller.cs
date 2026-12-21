@@ -158,14 +158,21 @@ public class Wave45Controller(
             })
             .ToListAsync();
 
-        var receivable = docs
+        var settlements = await db.PartnerSettlements.AsNoTracking()
+            .Where(s => s.PartnerId == id)
+            .Select(s => new { s.Kind, s.Amount })
+            .ToListAsync();
+        var settledFromCustomer = settlements.Where(s => s.Kind == "from_customer").Sum(s => s.Amount);
+        var settledToSupplier = settlements.Where(s => s.Kind == "to_supplier").Sum(s => s.Amount);
+
+        var receivable = Math.Max(0, docs
             .Where(d => d.Type == DocumentType.Invoice
                         && d.InvoiceStage != InvoiceStage.Paid
                         && d.InvoiceStage != InvoiceStage.Cancelled)
-            .Sum(d => Math.Max(0, d.TotalAmount - (d.PaidCash + d.PaidCard + d.PaidBonus + d.PaidGiftCert)));
-        var payable = docs
+            .Sum(d => Math.Max(0, d.TotalAmount - (d.PaidCash + d.PaidCard + d.PaidBonus + d.PaidGiftCert))) - settledFromCustomer);
+        var payable = Math.Max(0, docs
             .Where(d => d.Type == DocumentType.Receipt)
-            .Sum(d => Math.Max(0, d.TotalAmount - (d.PaidCash + d.PaidCard)));
+            .Sum(d => Math.Max(0, d.TotalAmount - (d.PaidCash + d.PaidCard))) - settledToSupplier);
 
         return Ok(new
         {

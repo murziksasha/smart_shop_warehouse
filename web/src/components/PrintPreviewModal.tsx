@@ -2,13 +2,21 @@ import { useEffect } from 'react'
 import { IconPrinter, IconX } from './Icons'
 import './PrintPreviewModal.css'
 
+export type ReceiptPreviewData = {
+  number?: string
+  lines: { name: string; qty: number; sum: number }[]
+  total: number
+  shopName?: string
+}
+
 export type PrintPreviewProps = {
   open: boolean
   onClose: () => void
   title?: string
-  /** HTML or plain text body for preview */
-  content: string
+  /** Plain text / ZPL body for preview */
+  content?: string
   contentType?: 'html' | 'text' | 'zpl'
+  receipt?: ReceiptPreviewData
   onPrint?: () => void | Promise<void>
   printLabel?: string
 }
@@ -17,8 +25,8 @@ export function PrintPreviewModal({
   open,
   onClose,
   title = 'Попередній перегляд друку',
-  content,
-  contentType = 'text',
+  content = '',
+  receipt,
   onPrint,
   printLabel = 'Друкувати',
 }: PrintPreviewProps) {
@@ -43,8 +51,34 @@ export function PrintPreviewModal({
           </button>
         </div>
         <div className="print-preview-body">
-          {contentType === 'html' ? (
-            <div className="print-preview-html" dangerouslySetInnerHTML={{ __html: content }} />
+          {receipt ? (
+            <div className="print-preview-html">
+              <div className="rcpt">
+                <h3>{receipt.shopName || 'Торг Софт'}</h3>
+                <p className="muted">Чек {receipt.number || 'чернетка'}</p>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Товар</th>
+                      <th className="r">К-сть</th>
+                      <th className="r">Сума</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {receipt.lines.map((l, i) => (
+                      <tr key={i}>
+                        <td>{l.name}</td>
+                        <td className="r">{l.qty}</td>
+                        <td className="r">{l.sum.toFixed(2)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <p className="total">
+                  <strong>Разом: {receipt.total.toFixed(2)} ₴</strong>
+                </p>
+              </div>
+            </div>
           ) : (
             <pre className="print-preview-pre">{content}</pre>
           )}
@@ -67,34 +101,4 @@ export function PrintPreviewModal({
       </div>
     </div>
   )
-}
-
-/** Build a simple receipt HTML preview from cart-like lines. */
-export function buildReceiptPreviewHtml(opts: {
-  number?: string
-  lines: { name: string; qty: number; sum: number }[]
-  total: number
-  shopName?: string
-}) {
-  const rows = opts.lines
-    .map(
-      (l) =>
-        `<tr><td>${escapeHtml(l.name)}</td><td class="r">${l.qty}</td><td class="r">${l.sum.toFixed(2)}</td></tr>`,
-    )
-    .join('')
-  return `<div class="rcpt">
-    <h3>${escapeHtml(opts.shopName || 'Торг Софт')}</h3>
-    <p class="muted">Чек ${escapeHtml(opts.number || 'чернетка')}</p>
-    <table><thead><tr><th>Товар</th><th class="r">К-сть</th><th class="r">Сума</th></tr></thead>
-    <tbody>${rows}</tbody></table>
-    <p class="total"><strong>Разом: ${opts.total.toFixed(2)} ₴</strong></p>
-  </div>`
-}
-
-function escapeHtml(s: string) {
-  return s
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
 }
