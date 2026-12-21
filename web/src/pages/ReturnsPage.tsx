@@ -1,8 +1,11 @@
 import { useEffect, useState } from 'react'
 import { api, type Doc, DocumentType, money } from '../api/client'
 import { DocumentWizard } from '../components/DocumentWizard'
+import { useAuth } from '../store/auth'
 
 export function ReturnsPage() {
+  const { hasPermission } = useAuth()
+  const canSupplierReturn = hasPermission('documents.post')
   const [sales, setSales] = useState<Doc[]>([])
   const [msg, setMsg] = useState('')
   const [err, setErr] = useState('')
@@ -40,9 +43,11 @@ export function ReturnsPage() {
         <button className={`btn ${tab === 'customer' ? 'btn-primary' : 'btn-ghost'}`} type="button" onClick={() => setTab('customer')}>
           Від клієнта
         </button>
-        <button className={`btn ${tab === 'supplier' ? 'btn-primary' : 'btn-ghost'}`} type="button" onClick={() => setTab('supplier')}>
-          Постачальнику
-        </button>
+        {canSupplierReturn && (
+          <button className={`btn ${tab === 'supplier' ? 'btn-primary' : 'btn-ghost'}`} type="button" onClick={() => setTab('supplier')}>
+            Постачальнику
+          </button>
+        )}
       </div>
 
       {err && <div className="error-box">{err}</div>}
@@ -95,7 +100,7 @@ export function ReturnsPage() {
         />
       )}
 
-      {tab === 'supplier' && (
+      {tab === 'supplier' && canSupplierReturn && (
         <DocumentWizard
           title="Повернення постачальнику"
           subtitle="Списання зі складу на постачальника"

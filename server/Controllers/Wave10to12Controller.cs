@@ -38,14 +38,14 @@ public class Wave10to12Controller(
 
     /// <summary>Статус «tray»: API + agent одним запитом.</summary>
     [HttpGet("system/tray-status")]
-    [AllowAnonymous]
+    [Authorize]
     public async Task<ActionResult> TrayStatus()
     {
         var api = new
         {
             status = "ok",
             version = HealthControllerVersion.Current,
-            wave = 13,
+            wave = 53,
             utc = DateTime.UtcNow
         };
         object agent;
@@ -129,7 +129,7 @@ public class Wave10to12Controller(
     {
         product = "Торг Софт (SoftForTorg)",
         version = HealthControllerVersion.Current,
-        wave = 12,
+        wave = 53,
         edition = "Ultra core + options",
         locale = "uk-UA",
         stack = new[] { "ASP.NET Core 8", "React", "SQLite/PostgreSQL", "Hardware Agent" },

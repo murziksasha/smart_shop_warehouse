@@ -21,6 +21,19 @@ public record ShiftReportDto(
     int ReturnCount
 );
 
+public record StoreSalesRow(
+    Guid WarehouseId,
+    string WarehouseName,
+    Guid? AccountingCenterId,
+    string? AccountingCenterName,
+    int Checks,
+    decimal Revenue,
+    decimal Cost,
+    decimal Profit
+);
+
+public record HourSalesRow(int Hour, int Checks, decimal Revenue);
+
 public class ReportService(AppDbContext db)
 {
     public async Task<List<SalesReportRow>> SalesByDayAsync(DateTime? from, DateTime? to)
@@ -108,18 +121,84 @@ public class ReportService(AppDbContext db)
         var sales = docs.Where(d => d.Type == DocumentType.Sale).ToList();
         var returns = docs.Where(d => d.Type == DocumentType.CustomerReturn).ToList();
 
+        static decimal NetCash(SoftForTorg.Server.Domain.Document d) =>
+            Math.Min(d.PaidCash, Math.Max(0m, d.TotalAmount - d.PaidCard - d.PaidBonus - d.PaidGiftCert));
+
         return new ShiftReportDto(
             shift.Id,
             shift.OpenedAt,
             shift.ClosedAt,
             shift.IsOpen,
             shift.OpeningCash,
-            sales.Sum(s => s.PaidCash),
+            sales.Sum(NetCash),
             sales.Sum(s => s.PaidCard),
             returns.Sum(r => r.TotalAmount),
             sales.Sum(s => s.TotalAmount) - returns.Sum(r => r.TotalAmount),
             sales.Count,
             returns.Count
         );
+    }
+
+    /// <summary>Wave 42: sales distribution by hour (UTC day range).</summary>
+    public async Task<List<HourSalesRow>> SalesByHourAsync(DateTime? from, DateTime? to)
+    {
+        var f = (from ?? DateTime.UtcNow.Date).Date;
+        var t = (to ?? DateTime.UtcNow).Date.AddDays(1);
+
+        var sales = await db.Documents.AsNoTracking()
+            .Where(d => d.Type == DocumentType.Sale && d.Status == DocumentStatus.Posted
+                        && d.PostedAt >= f && d.PostedAt < t)
+            .Select(d => new { d.PostedAt, d.TotalAmount })
+            .ToListAsync();
+
+        var byHour = sales
+            .GroupBy(d => d.PostedAt!.Value.Hour)
+            .ToDictionary(g => g.Key, g => new HourSalesRow(g.Key, g.Count(), g.Sum(x => x.TotalAmount)));
+
+        var result = new List<HourSalesRow>();
+        for (var h = 0; h < 24; h++)
+            result.Add(byHour.TryGetValue(h, out var row) ? row : new HourSalesRow(h, 0, 0));
+        return result;
+    }
+
+    /// <summary>Wave 30: compare sales across warehouses / accounting centers.</summary>
+    public async Task<List<StoreSalesRow>> SalesByStoreAsync(DateTime? from, DateTime? to)
+    {
+        var f = (from ?? DateTime.UtcNow.Date).Date;
+        var t = (to ?? DateTime.UtcNow).Date.AddDays(1);
+
+        var sales = await db.Documents
+            .AsNoTracking()
+            .Include(d => d.Lines)
+            .Include(d => d.Warehouse)!.ThenInclude(w => w!.AccountingCenter)
+            .Where(d => d.Type == DocumentType.Sale && d.Status == DocumentStatus.Posted
+                        && d.PostedAt >= f && d.PostedAt < t)
+            .ToListAsync();
+
+        return sales
+            .GroupBy(d => new
+            {
+                d.WarehouseId,
+                WhName = d.Warehouse?.Name ?? "—",
+                CenterId = d.Warehouse?.AccountingCenterId,
+                CenterName = d.Warehouse?.AccountingCenter?.Name
+            })
+            .Select(g =>
+            {
+                var revenue = g.Sum(x => x.TotalAmount);
+                var cost = g.SelectMany(x => x.Lines).Sum(l => l.PurchasePrice * l.Quantity);
+                return new StoreSalesRow(
+                    g.Key.WarehouseId,
+                    g.Key.WhName,
+                    g.Key.CenterId,
+                    g.Key.CenterName,
+                    g.Count(),
+                    revenue,
+                    cost,
+                    revenue - cost
+                );
+            })
+            .OrderByDescending(r => r.Revenue)
+            .ToList();
     }
 }

@@ -97,7 +97,7 @@ public class SerialService(AppDbContext db)
     }
 }
 
-public class RepairService(AppDbContext db, StockService stock)
+public class RepairService(AppDbContext db, StockService stock, PeriodService? periods = null, AuditService? audit = null)
 {
     public async Task<RepairTicket> CreateAsync(RepairTicket ticket, Guid userId)
     {
@@ -144,53 +144,79 @@ public class RepairService(AppDbContext db, StockService stock)
 
     public async Task AddPartAsync(Guid repairId, Guid productId, decimal qty, Guid warehouseId)
     {
+        if (qty <= 0) throw new InvalidOperationException("Кількість запчастини має бути > 0.");
+        if (periods is not null) await periods.EnsureNotClosedAsync(DateTime.UtcNow);
+
         var t = await db.RepairTickets.Include(r => r.Parts).FirstOrDefaultAsync(r => r.Id == repairId)
             ?? throw new InvalidOperationException("Немає заявки");
-        var cost = await stock.GetAvgCostAsync(warehouseId, productId);
-        var docId = Guid.NewGuid();
-        var lineId = Guid.NewGuid();
-        db.Documents.Add(new Document
+
+        await using var tx = await db.Database.BeginTransactionAsync();
+        try
         {
-            Id = docId,
-            Type = DocumentType.WriteOff,
-            WarehouseId = warehouseId,
-            Number = $"ЗЧ-{DateTime.UtcNow:HHmmssff}",
-            Status = DocumentStatus.Posted,
-            PostedAt = DateTime.UtcNow,
-            CreatedByUserId = t.CreatedByUserId,
-            Comment = $"Запчастина до {t.Number}",
-            TotalAmount = cost * qty
-        });
-        db.DocumentLines.Add(new DocumentLine
+            var cost = await stock.GetAvgCostAsync(warehouseId, productId);
+            var docId = Guid.NewGuid();
+            var lineId = Guid.NewGuid();
+            var docNo = $"ЗЧ-{DateTime.UtcNow:yyyyMMddHHmmssff}";
+            db.Documents.Add(new Document
+            {
+                Id = docId,
+                Type = DocumentType.WriteOff,
+                WarehouseId = warehouseId,
+                Number = docNo,
+                Status = DocumentStatus.Posted,
+                PostedAt = DateTime.UtcNow,
+                CreatedByUserId = t.CreatedByUserId,
+                Comment = $"Запчастина до {t.Number}",
+                TotalAmount = Math.Round(cost * qty, 2, MidpointRounding.AwayFromZero)
+            });
+            db.DocumentLines.Add(new DocumentLine
+            {
+                Id = lineId,
+                DocumentId = docId,
+                ProductId = productId,
+                Quantity = qty,
+                PurchasePrice = cost,
+                Price = cost,
+                Amount = Math.Round(cost * qty, 2, MidpointRounding.AwayFromZero),
+                LineNo = 1
+            });
+
+            var prod = await db.Products.AsNoTracking().FirstOrDefaultAsync(p => p.Id == productId);
+            if (prod is null || !prod.IsService)
+            {
+                var bal = await stock.GetOrCreateBalanceAsync(warehouseId, productId);
+                var avail = bal.Quantity - bal.ReservedQuantity;
+                if (avail < qty && !stock.AllowNegativeStock)
+                    throw new InvalidOperationException("Недостатньо запчастин на складі.");
+                bal.Quantity -= qty;
+                if (!stock.AllowNegativeStock && bal.Quantity < 0) bal.Quantity = 0;
+                bal.UpdatedAt = DateTime.UtcNow;
+                db.StockMovements.Add(new StockMovement
+                {
+                    WarehouseId = warehouseId,
+                    ProductId = productId,
+                    DocumentId = docId,
+                    DocumentLineId = lineId,
+                    Kind = StockMovementKind.Out,
+                    Quantity = qty,
+                    UnitCost = cost,
+                    OccurredAt = DateTime.UtcNow
+                });
+            }
+
+            db.RepairParts.Add(new RepairPart { RepairTicketId = t.Id, ProductId = productId, Quantity = qty, UnitCost = cost });
+            t.PartsCost += qty * cost;
+            t.TotalCost = t.UnderWarranty ? 0 : t.PartsCost + t.LaborCost;
+            await db.SaveChangesAsync();
+            await tx.CommitAsync();
+            if (audit is not null)
+                await audit.LogAsync(t.CreatedByUserId, "repair_part", "RepairTicket", t.Id.ToString(), $"{productId}:{qty}");
+        }
+        catch
         {
-            Id = lineId,
-            DocumentId = docId,
-            ProductId = productId,
-            Quantity = qty,
-            PurchasePrice = cost,
-            Price = cost,
-            Amount = cost * qty,
-            LineNo = 1
-        });
-        var bal = await stock.GetOrCreateBalanceAsync(warehouseId, productId);
-        if (bal.Quantity < qty) throw new InvalidOperationException("Недостатньо запчастин на складі.");
-        bal.Quantity -= qty;
-        bal.UpdatedAt = DateTime.UtcNow;
-        db.StockMovements.Add(new StockMovement
-        {
-            WarehouseId = warehouseId,
-            ProductId = productId,
-            DocumentId = docId,
-            DocumentLineId = lineId,
-            Kind = StockMovementKind.Out,
-            Quantity = qty,
-            UnitCost = cost,
-            OccurredAt = DateTime.UtcNow
-        });
-        db.RepairParts.Add(new RepairPart { RepairTicketId = t.Id, ProductId = productId, Quantity = qty, UnitCost = cost });
-        t.PartsCost += qty * cost;
-        t.TotalCost = t.UnderWarranty ? 0 : t.PartsCost + t.LaborCost;
-        await db.SaveChangesAsync();
+            await tx.RollbackAsync();
+            throw;
+        }
     }
 
     public async Task<List<RepairTicket>> ListAsync() =>
@@ -207,7 +233,7 @@ public class RepairService(AppDbContext db, StockService stock)
     }
 }
 
-public class ProductionService(AppDbContext db, StockService stock)
+public class ProductionService(AppDbContext db, StockService stock, PeriodService? periods = null, AuditService? audit = null, SequenceService? sequences = null)
 {
     public async Task<TechCard> SaveTechCardAsync(TechCard card, List<(Guid materialId, decimal qty)> lines)
     {
@@ -255,76 +281,110 @@ public class ProductionService(AppDbContext db, StockService stock)
 
     public async Task<ProductionOrder> ProduceAsync(Guid orderId, decimal qty)
     {
+        if (periods is not null) await periods.EnsureNotClosedAsync(DateTime.UtcNow);
         var order = await db.ProductionOrders.Include(o => o.TechCard!).ThenInclude(t => t!.Lines)
             .FirstOrDefaultAsync(o => o.Id == orderId)
             ?? throw new InvalidOperationException("Замовлення не знайдено.");
-        if (order.Status == ProductionOrderStatus.Cancelled)
-            throw new InvalidOperationException("Скасовано.");
+        if (order.Status is ProductionOrderStatus.Cancelled or ProductionOrderStatus.Done)
+            throw new InvalidOperationException("Замовлення вже завершено або скасовано.");
         if (qty <= 0) throw new InvalidOperationException("Кількість > 0");
+        if (order.ProducedQty + qty > order.PlannedQty + 0.0001m)
+            throw new InvalidOperationException("Випуск перевищує планову кількість замовлення.");
 
         var card = order.TechCard!;
-        decimal materialCost = 0;
-        var docId = Guid.NewGuid();
-        var doc = new Document
-        {
-            Id = docId,
-            Type = DocumentType.ProductionAct,
-            Number = order.Number,
-            WarehouseId = order.WarehouseId,
-            Status = DocumentStatus.Posted,
-            PostedAt = DateTime.UtcNow,
-            CreatedByUserId = order.CreatedByUserId
-        };
-        db.Documents.Add(doc);
+        if (card.OutputQty <= 0)
+            throw new InvalidOperationException("Вихід техкарти має бути > 0.");
 
-        foreach (var line in card.Lines)
+        await using var tx = await db.Database.BeginTransactionAsync();
+        try
         {
-            var need = line.Quantity * qty / Math.Max(card.OutputQty, 1);
-            var bal = await stock.GetOrCreateBalanceAsync(order.WarehouseId, line.MaterialProductId);
-            if (bal.Quantity < need)
-                throw new InvalidOperationException($"Недостатньо матеріалу {line.MaterialProductId}");
-            var cost = bal.AvgPurchasePrice;
-            bal.Quantity -= need;
-            bal.UpdatedAt = DateTime.UtcNow;
-            materialCost += cost * need;
+            decimal materialCost = 0;
+            var docId = Guid.NewGuid();
+            var docNumber = sequences is not null
+                ? await sequences.NextDocumentNumberAsync(DocumentType.ProductionAct)
+                : $"{order.Number}-{DateTime.UtcNow:HHmmssff}";
+            var doc = new Document
+            {
+                Id = docId,
+                Type = DocumentType.ProductionAct,
+                Number = docNumber,
+                WarehouseId = order.WarehouseId,
+                Status = DocumentStatus.Posted,
+                PostedAt = DateTime.UtcNow,
+                CreatedByUserId = order.CreatedByUserId
+            };
+            db.Documents.Add(doc);
+
+            foreach (var line in card.Lines)
+            {
+                var need = line.Quantity * qty / card.OutputQty;
+                var bal = await stock.GetOrCreateBalanceAsync(order.WarehouseId, line.MaterialProductId);
+                var avail = bal.Quantity - bal.ReservedQuantity;
+                if (avail < need && !stock.AllowNegativeStock)
+                    throw new InvalidOperationException($"Недостатньо матеріалу {line.MaterialProductId}");
+                var cost = bal.AvgPurchasePrice;
+                bal.Quantity -= need;
+                if (!stock.AllowNegativeStock && bal.Quantity < 0) bal.Quantity = 0;
+                bal.UpdatedAt = DateTime.UtcNow;
+                materialCost += cost * need;
+                db.StockMovements.Add(new StockMovement
+                {
+                    WarehouseId = order.WarehouseId,
+                    ProductId = line.MaterialProductId,
+                    DocumentId = docId,
+                    Kind = StockMovementKind.Out,
+                    Quantity = need,
+                    UnitCost = cost,
+                    OccurredAt = DateTime.UtcNow
+                });
+            }
+
+            var unitCost = qty > 0 ? materialCost / qty : 0;
+            db.DocumentLines.Add(new DocumentLine
+            {
+                DocumentId = docId,
+                ProductId = card.ProductId,
+                Quantity = qty,
+                Price = Math.Round(unitCost, 2, MidpointRounding.AwayFromZero),
+                PurchasePrice = unitCost,
+                Amount = Math.Round(materialCost, 2, MidpointRounding.AwayFromZero),
+                LineNo = 1
+            });
+
+            var finBal = await stock.GetOrCreateBalanceAsync(order.WarehouseId, card.ProductId);
+            var oldQty = finBal.Quantity;
+            var newQty = oldQty + qty;
+            finBal.AvgPurchasePrice = newQty <= 0 ? unitCost
+                : (oldQty <= 0 ? unitCost : ((finBal.AvgPurchasePrice * oldQty) + unitCost * qty) / newQty);
+            finBal.Quantity = newQty;
+            finBal.UpdatedAt = DateTime.UtcNow;
             db.StockMovements.Add(new StockMovement
             {
                 WarehouseId = order.WarehouseId,
-                ProductId = line.MaterialProductId,
+                ProductId = card.ProductId,
                 DocumentId = docId,
-                Kind = StockMovementKind.Out,
-                Quantity = need,
-                UnitCost = cost,
+                Kind = StockMovementKind.In,
+                Quantity = qty,
+                UnitCost = unitCost,
                 OccurredAt = DateTime.UtcNow
             });
+
+            order.ProducedQty += qty;
+            order.MaterialCost += materialCost;
+            order.Status = order.ProducedQty >= order.PlannedQty ? ProductionOrderStatus.Done : ProductionOrderStatus.InProgress;
+            if (order.Status == ProductionOrderStatus.Done) order.CompletedAt = DateTime.UtcNow;
+            doc.TotalAmount = Math.Round(materialCost, 2, MidpointRounding.AwayFromZero);
+            await db.SaveChangesAsync();
+            await tx.CommitAsync();
+            if (audit is not null)
+                await audit.LogAsync(order.CreatedByUserId, "produce", "ProductionOrder", order.Id.ToString(), $"qty={qty};doc={docNumber}");
+            return order;
         }
-
-        var unitCost = qty > 0 ? materialCost / qty : 0;
-        var finBal = await stock.GetOrCreateBalanceAsync(order.WarehouseId, card.ProductId);
-        var oldQty = finBal.Quantity;
-        var newQty = oldQty + qty;
-        finBal.AvgPurchasePrice = newQty <= 0 ? unitCost
-            : (oldQty <= 0 ? unitCost : ((finBal.AvgPurchasePrice * oldQty) + unitCost * qty) / newQty);
-        finBal.Quantity = newQty;
-        finBal.UpdatedAt = DateTime.UtcNow;
-        db.StockMovements.Add(new StockMovement
+        catch
         {
-            WarehouseId = order.WarehouseId,
-            ProductId = card.ProductId,
-            DocumentId = docId,
-            Kind = StockMovementKind.In,
-            Quantity = qty,
-            UnitCost = unitCost,
-            OccurredAt = DateTime.UtcNow
-        });
-
-        order.ProducedQty += qty;
-        order.MaterialCost += materialCost;
-        order.Status = order.ProducedQty >= order.PlannedQty ? ProductionOrderStatus.Done : ProductionOrderStatus.InProgress;
-        if (order.Status == ProductionOrderStatus.Done) order.CompletedAt = DateTime.UtcNow;
-        doc.TotalAmount = materialCost;
-        await db.SaveChangesAsync();
-        return order;
+            await tx.RollbackAsync();
+            throw;
+        }
     }
 
     public async Task<List<ProductionOrder>> ListOrdersAsync() =>
@@ -347,14 +407,21 @@ public class PayrollService(AppDbContext db)
             .Where(d => d.Type == DocumentType.Sale && d.Status == DocumentStatus.Posted
                         && d.PostedAt >= from && d.PostedAt < to.AddDays(1))
             .ToListAsync();
+        var returns = await db.Documents.Include(d => d.Lines)
+            .Where(d => d.Type == DocumentType.CustomerReturn && d.Status == DocumentStatus.Posted
+                        && d.PostedAt >= from && d.PostedAt < to.AddDays(1))
+            .ToListAsync();
 
         foreach (var user in users)
         {
             var rule = await db.PayrollRules.FirstOrDefaultAsync(r => r.UserId == user.Id && r.IsActive) ?? defaultRule;
-            var userSales = sales.Where(s => s.CreatedByUserId == user.Id || s.PostedByUserId == user.Id).ToList();
-            var salesAmt = userSales.Sum(s => s.TotalAmount);
-            var profit = userSales.Sum(s => s.TotalAmount - s.Lines.Sum(l => l.PurchasePrice * l.Quantity));
-            var bonus = Math.Round(salesAmt * rule.SalePercent / 100m + profit * rule.ProfitPercent / 100m, 2);
+            var userSales = sales.Where(s => (s.PostedByUserId ?? s.CreatedByUserId) == user.Id).ToList();
+            var userReturns = returns.Where(r => (r.PostedByUserId ?? r.CreatedByUserId) == user.Id).ToList();
+            var salesAmt = userSales.Sum(s => s.TotalAmount) - userReturns.Sum(r => r.TotalAmount);
+            var salesProfit = userSales.Sum(s => s.TotalAmount - s.Lines.Sum(l => l.PurchasePrice * l.Quantity));
+            var retProfit = userReturns.Sum(r => r.TotalAmount - r.Lines.Sum(l => l.PurchasePrice * l.Quantity));
+            var profit = salesProfit - retProfit;
+            var bonus = Math.Round(salesAmt * rule.SalePercent / 100m + profit * rule.ProfitPercent / 100m, 2, MidpointRounding.AwayFromZero);
             period.Lines.Add(new PayrollLine
             {
                 UserId = user.Id,
@@ -405,9 +472,11 @@ public class StockLimitService(AppDbContext db)
         return limit;
     }
 
-    public async Task<List<object>> LowStockAsync()
+    public async Task<List<object>> LowStockAsync(Guid? warehouseId = null)
     {
-        var limits = await db.StockLimits.Include(l => l.Product).ToListAsync();
+        var q = db.StockLimits.Include(l => l.Product).AsQueryable();
+        if (warehouseId.HasValue) q = q.Where(l => l.WarehouseId == warehouseId);
+        var limits = await q.ToListAsync();
         var result = new List<object>();
         foreach (var l in limits)
         {
@@ -416,17 +485,20 @@ public class StockLimitService(AppDbContext db)
             var qty = bal?.Quantity ?? 0;
             if (qty <= l.MinQty)
             {
-                var orderQty = Math.Max(l.MaxQty - qty, l.MinQty);
+                var orderQty = Math.Max(l.MaxQty - qty, l.MinQty > 0 ? l.MinQty : 1);
                 result.Add(new
                 {
+                    l.Id,
                     l.WarehouseId,
                     l.ProductId,
                     product = l.Product?.Name,
+                    barcode = l.Product?.Barcode,
                     qty,
-                    l.MinQty,
-                    l.MaxQty,
+                    minQty = l.MinQty,
+                    maxQty = l.MaxQty,
                     suggestedOrder = orderQty,
-                    l.PreferredSupplierId
+                    l.PreferredSupplierId,
+                    isLow = true
                 });
             }
         }
@@ -475,16 +547,52 @@ public class StockLimitService(AppDbContext db)
     }
 }
 
-public class ShippingService(AppDbContext db, IHttpClientFactory httpFactory, ILogger<ShippingService> log)
+public class ShippingService(AppDbContext db, IHttpClientFactory httpFactory, ILogger<ShippingService> log, SecretProtector secrets)
 {
     public async Task<IntegrationSettings> SettingsAsync()
     {
         var s = await db.IntegrationSettings.FirstOrDefaultAsync();
-        if (s is not null) return s;
-        s = new IntegrationSettings { UseMockIntegrations = true };
-        db.IntegrationSettings.Add(s);
-        await db.SaveChangesAsync();
-        return s;
+        if (s is null)
+        {
+            s = new IntegrationSettings { UseMockIntegrations = true };
+            db.IntegrationSettings.Add(s);
+            await db.SaveChangesAsync();
+            return s;
+        }
+        return DecryptSettings(s);
+    }
+
+    public IntegrationSettings DecryptSettings(IntegrationSettings s) => new()
+    {
+        Id = s.Id,
+        NovaPoshtaApiKey = secrets.Unprotect(s.NovaPoshtaApiKey) ?? s.NovaPoshtaApiKey,
+        NovaPoshtaSenderCity = s.NovaPoshtaSenderCity,
+        NovaPoshtaSenderWarehouse = s.NovaPoshtaSenderWarehouse,
+        UkrPoshtaToken = secrets.Unprotect(s.UkrPoshtaToken) ?? s.UkrPoshtaToken,
+        SmsProvider = s.SmsProvider,
+        SmsApiKey = secrets.Unprotect(s.SmsApiKey) ?? s.SmsApiKey,
+        PrivatToken = secrets.Unprotect(s.PrivatToken) ?? s.PrivatToken,
+        MonobankToken = secrets.Unprotect(s.MonobankToken) ?? s.MonobankToken,
+        UseMockIntegrations = s.UseMockIntegrations,
+        EmailFrom = s.EmailFrom
+    };
+
+    public void ProtectInto(IntegrationSettings target, IntegrationSettings input)
+    {
+        if (!string.IsNullOrEmpty(input.NovaPoshtaApiKey) && !input.NovaPoshtaApiKey.All(c => c == '*'))
+            target.NovaPoshtaApiKey = secrets.Protect(input.NovaPoshtaApiKey)!;
+        if (!string.IsNullOrEmpty(input.UkrPoshtaToken) && !input.UkrPoshtaToken.All(c => c == '*'))
+            target.UkrPoshtaToken = secrets.Protect(input.UkrPoshtaToken)!;
+        if (!string.IsNullOrEmpty(input.SmsApiKey) && !input.SmsApiKey.All(c => c == '*'))
+            target.SmsApiKey = secrets.Protect(input.SmsApiKey)!;
+        if (!string.IsNullOrEmpty(input.PrivatToken) && !input.PrivatToken.All(c => c == '*'))
+            target.PrivatToken = secrets.Protect(input.PrivatToken)!;
+        if (!string.IsNullOrEmpty(input.MonobankToken) && !input.MonobankToken.All(c => c == '*'))
+            target.MonobankToken = secrets.Protect(input.MonobankToken)!;
+        target.NovaPoshtaSenderCity = input.NovaPoshtaSenderCity;
+        target.NovaPoshtaSenderWarehouse = input.NovaPoshtaSenderWarehouse;
+        target.UseMockIntegrations = input.UseMockIntegrations;
+        target.EmailFrom = input.EmailFrom;
     }
 
     public async Task<Shipment> CreateTtnAsync(Shipment input)
@@ -859,9 +967,11 @@ public class ShippingService(AppDbContext db, IHttpClientFactory httpFactory, IL
     }
 }
 
-public class MarketplaceService(AppDbContext db, IHttpClientFactory httpFactory, ILogger<MarketplaceService> log)
+public class MarketplaceService(AppDbContext db, IHttpClientFactory httpFactory, ILogger<MarketplaceService> log, SecretProtector secrets)
 {
-    public async Task<MarketplaceConnection> ConnectAsync(MarketplaceConnection conn)
+    private const string Mask = "********";
+
+    public async Task<object> ConnectAsync(MarketplaceConnection conn)
     {
         if (conn.Id != Guid.Empty)
         {
@@ -870,17 +980,23 @@ public class MarketplaceService(AppDbContext db, IHttpClientFactory httpFactory,
             {
                 existing.Name = conn.Name;
                 existing.Kind = conn.Kind;
-                existing.ApiKey = conn.ApiKey;
-                existing.ApiSecret = conn.ApiSecret;
+                if (!string.IsNullOrWhiteSpace(conn.ApiKey) && conn.ApiKey != Mask)
+                    existing.ApiKey = secrets.Protect(conn.ApiKey);
+                if (!string.IsNullOrWhiteSpace(conn.ApiSecret) && conn.ApiSecret != Mask)
+                    existing.ApiSecret = secrets.Protect(conn.ApiSecret);
                 existing.ShopId = conn.ShopId;
                 existing.IsActive = conn.IsActive;
                 await db.SaveChangesAsync();
-                return existing;
+                return MaskConnection(existing);
             }
         }
+        if (!string.IsNullOrWhiteSpace(conn.ApiKey) && conn.ApiKey != Mask)
+            conn.ApiKey = secrets.Protect(conn.ApiKey);
+        if (!string.IsNullOrWhiteSpace(conn.ApiSecret) && conn.ApiSecret != Mask)
+            conn.ApiSecret = secrets.Protect(conn.ApiSecret);
         db.MarketplaceConnections.Add(conn);
         await db.SaveChangesAsync();
-        return conn;
+        return MaskConnection(conn);
     }
 
     public async Task<object> SyncAsync(Guid connectionId)
@@ -911,13 +1027,14 @@ public class MarketplaceService(AppDbContext db, IHttpClientFactory httpFactory,
 
     private async Task<object> SyncPromLiveAsync(MarketplaceConnection conn)
     {
+        var apiKey = secrets.Unprotect(conn.ApiKey);
         var client = httpFactory.CreateClient("prom");
         using var req = new HttpRequestMessage(HttpMethod.Get, "https://my.prom.ua/api/v1/orders/list?limit=50");
-        req.Headers.TryAddWithoutValidation("Authorization", $"Bearer {conn.ApiKey}");
+        req.Headers.TryAddWithoutValidation("Authorization", $"Bearer {apiKey}");
         using var resp = await client.SendAsync(req);
         var body = await resp.Content.ReadAsStringAsync();
         if (!resp.IsSuccessStatusCode)
-            throw new InvalidOperationException($"Prom HTTP {(int)resp.StatusCode}: {body[..Math.Min(200, body.Length)]}");
+            throw new InvalidOperationException($"Помилка Prom HTTP {(int)resp.StatusCode}: {body[..Math.Min(200, body.Length)]}");
 
         using var doc = JsonDocument.Parse(body);
         var ordersRoot = doc.RootElement;
@@ -1180,8 +1297,25 @@ public class MarketplaceService(AppDbContext db, IHttpClientFactory httpFactory,
         return await q.OrderByDescending(o => o.ImportedAt).Take(200).ToListAsync();
     }
 
-    public async Task<List<MarketplaceConnection>> ConnectionsAsync() =>
-        await db.MarketplaceConnections.OrderBy(c => c.Name).ToListAsync();
+    public async Task<List<object>> ConnectionsAsync() =>
+        (await db.MarketplaceConnections.AsNoTracking().OrderBy(c => c.Name).ToListAsync())
+        .Select(MaskConnection)
+        .ToList();
+
+    private static object MaskConnection(MarketplaceConnection c) => new
+    {
+        c.Id,
+        c.Name,
+        c.Kind,
+        apiKey = string.IsNullOrEmpty(c.ApiKey) ? null : Mask,
+        apiSecret = string.IsNullOrEmpty(c.ApiSecret) ? null : Mask,
+        hasApiKey = !string.IsNullOrEmpty(c.ApiKey),
+        hasApiSecret = !string.IsNullOrEmpty(c.ApiSecret),
+        c.ShopId,
+        c.IsActive,
+        c.LastSyncAt,
+        c.LastSyncStatus
+    };
 
     private async Task<Product?> MatchProductAsync(string? sku, string? barcode, string? name)
     {
@@ -1269,7 +1403,7 @@ public class MessagingService(AppDbContext db)
         await db.MessageCampaigns.OrderByDescending(c => c.CreatedAt).Take(50).ToListAsync();
 }
 
-public class BankService(AppDbContext db)
+public class BankService(AppDbContext db, PeriodService? periods = null, AuditService? audit = null)
 {
     public async Task<List<BankStatement>> ImportMockAsync(BankProvider provider, int count = 5)
     {
@@ -1297,24 +1431,39 @@ public class BankService(AppDbContext db)
 
     public async Task<int> AutoMatchAsync()
     {
+        if (periods is not null) await periods.EnsureNotClosedAsync(DateTime.UtcNow);
         var unmatched = await db.BankStatements.Where(b => !b.Matched).ToListAsync();
         var invoices = await db.Documents
+            .Include(d => d.Partner)
             .Where(d => d.Type == DocumentType.Invoice && d.Status == DocumentStatus.Posted
-                        && d.InvoiceStage != InvoiceStage.Paid)
+                        && d.InvoiceStage != InvoiceStage.Paid && d.InvoiceStage != InvoiceStage.Cancelled)
             .ToListAsync();
         var matched = 0;
         foreach (var st in unmatched)
         {
-            var inv = invoices.FirstOrDefault(i => Math.Abs(i.TotalAmount - st.Amount) < 0.01m);
+            var inv = invoices.FirstOrDefault(i =>
+            {
+                var due = i.TotalAmount - (i.PaidCash + i.PaidCard + i.PaidBonus + i.PaidGiftCert);
+                if (due <= 0 || Math.Abs(due - st.Amount) >= 0.01m) return false;
+                var refMatch = !string.IsNullOrWhiteSpace(st.Description)
+                               && st.Description.Contains(i.Number, StringComparison.OrdinalIgnoreCase);
+                var partnerMatch = i.Partner is not null
+                                   && !string.IsNullOrWhiteSpace(st.CounterpartName)
+                                   && (st.CounterpartName.Contains(i.Partner.Name, StringComparison.OrdinalIgnoreCase)
+                                       || i.Partner.Name.Contains(st.CounterpartName, StringComparison.OrdinalIgnoreCase));
+                return refMatch || partnerMatch;
+            });
             if (inv is null) continue;
             st.Matched = true;
             st.MatchedDocumentId = inv.Id;
             inv.PaidCard += st.Amount;
-            if (inv.PaidCash + inv.PaidCard >= inv.TotalAmount)
+            if (inv.PaidCash + inv.PaidCard + inv.PaidBonus + inv.PaidGiftCert >= inv.TotalAmount)
                 inv.InvoiceStage = InvoiceStage.Paid;
             matched++;
         }
         await db.SaveChangesAsync();
+        if (audit is not null && matched > 0)
+            await audit.LogAsync(null, "bank_automatch", "BankStatement", null, $"matched={matched}");
         return matched;
     }
 
@@ -1322,19 +1471,29 @@ public class BankService(AppDbContext db)
         await db.BankStatements.OrderByDescending(b => b.OperationDate).Take(100).ToListAsync();
 }
 
-public class TaxService(AppDbContext db)
+public class TaxService(AppDbContext db, PeriodService? periods = null)
 {
     public async Task<TaxInvoice> CreateFromDocumentAsync(Guid documentId, decimal vatRate = 20)
     {
+        if (vatRate < 0 || vatRate > 100)
+            throw new InvalidOperationException("Ставка ПДВ має бути від 0 до 100%.");
+        if (periods is not null) await periods.EnsureNotClosedAsync(DateTime.UtcNow);
+
         var doc = await db.Documents.Include(d => d.Lines).Include(d => d.Partner)
             .FirstOrDefaultAsync(d => d.Id == documentId)
             ?? throw new InvalidOperationException("Документ не знайдено.");
 
+        if (doc.Status != DocumentStatus.Posted)
+            throw new InvalidOperationException("Податкову накладну можна створити лише для проведеного документа.");
+
+        if (await db.TaxInvoices.AnyAsync(t => t.SourceDocumentId == doc.Id))
+            throw new InvalidOperationException("Податкова накладна для цього документа вже існує.");
+
         var total = doc.TotalAmount;
-        var without = Math.Round(total * 100 / (100 + vatRate), 2);
+        var without = Math.Round(total * 100 / (100 + vatRate), 2, MidpointRounding.AwayFromZero);
         var vat = total - without;
-        var c = await db.SequenceCounters.FirstOrDefaultAsync(x => x.Name == "tax.invoice");
-        if (c is null) { c = new SequenceCounter { Name = "tax.invoice", Value = 0 }; db.SequenceCounters.Add(c); }
+        var c = await db.SequenceCounters.FirstOrDefaultAsync(x => x.Name == "doc.tax");
+        if (c is null) { c = new SequenceCounter { Name = "doc.tax", Value = 0 }; db.SequenceCounters.Add(c); }
         c.Value++;
 
         var ti = new TaxInvoice
@@ -1361,7 +1520,7 @@ public class TaxService(AppDbContext db)
         sb.AppendLine(@"<?xml version=""1.0"" encoding=""UTF-8""?>");
         sb.AppendLine("<TaxInvoice>");
         sb.AppendLine($"  <Number>{n}</Number>");
-        sb.AppendLine($"  <Document>{doc.Number}</Document>");
+        sb.AppendLine($"  <Document>{System.Security.SecurityElement.Escape(doc.Number)}</Document>");
         sb.AppendLine($"  <AmountWithoutVat>{without:0.00}</AmountWithoutVat>");
         sb.AppendLine($"  <VatRate>{rate}</VatRate>");
         sb.AppendLine($"  <VatAmount>{vat:0.00}</VatAmount>");
@@ -1419,17 +1578,9 @@ public class CheckboxPrroProvider(
             type,
             id,
             fiscal_code = fiscal,
-            goods = doc.Lines.Select(l => new
-            {
-                good = new { code = l.ProductId, name = l.ProductId.ToString() },
-                quantity = (int)(l.Quantity * 1000),
-                price = (int)(l.Price * 100)
-            }),
-            payments = new[]
-            {
-                new { type = "CASH", value = (int)(doc.PaidCash * 100) },
-                new { type = "CARD", value = (int)(doc.PaidCard * 100) }
-            },
+            goods = BuildGoods(doc, type == "RETURN"),
+            discounts = BuildReceiptDiscounts(doc),
+            payments = BuildPayments(doc),
             cashier = settings.CashierName
         });
         return new PrroResult(true, id, fiscal, qr, raw, null);
@@ -1449,17 +1600,8 @@ public class CheckboxPrroProvider(
 
         var payload = new
         {
-            goods = doc.Lines.Select(l => new
-            {
-                good = new
-                {
-                    code = l.ProductId.ToString("N")[..16],
-                    name = TruncateName(l.Product?.Name ?? "Товар"),
-                    price = (int)Math.Round(l.Price * 100)
-                },
-                quantity = (int)Math.Round(l.Quantity * 1000),
-                is_return = isReturn
-            }).ToList(),
+            goods = BuildGoods(doc, isReturn),
+            discounts = BuildReceiptDiscounts(doc),
             payments = BuildPayments(doc)
         };
 
@@ -1495,13 +1637,13 @@ public class CheckboxPrroProvider(
                         if (res2.IsSuccessStatusCode)
                             return ParseOk(raw2);
                         return new PrroResult(false, null, null, null, raw2,
-                            $"Checkbox {(int)res2.StatusCode}: {Truncate(raw2, 200)}");
+                            CheckboxSessionService.MapFriendlyError(isReturn ? "return" : "sell", (int)res2.StatusCode, raw2));
                     }
                 }
 
                 log.LogWarning("Checkbox HTTP {Status}: {Body}", (int)res.StatusCode, raw);
                 return new PrroResult(false, null, null, null, raw,
-                    $"Checkbox {(int)res.StatusCode}: {Truncate(raw, 200)}");
+                    CheckboxSessionService.MapFriendlyError(isReturn ? "return" : "sell", (int)res.StatusCode, raw));
             }
 
             return ParseOk(raw);
@@ -1509,7 +1651,8 @@ public class CheckboxPrroProvider(
         catch (Exception ex)
         {
             log.LogError(ex, "Checkbox live call failed");
-            return new PrroResult(false, null, null, null, null, ex.Message);
+            return new PrroResult(false, null, null, null, null,
+                CheckboxSessionService.MapFriendlyError(isReturn ? "return" : "sell", 0, ex.Message));
         }
     }
 
@@ -1525,15 +1668,52 @@ public class CheckboxPrroProvider(
         return new PrroResult(true, id, fiscal, qr, raw, null);
     }
 
+    private static object[] BuildGoods(Document doc, bool isReturn) =>
+        doc.Lines.Select(l =>
+        {
+            var grossKop = (int)Math.Round(l.Price * l.Quantity * 100m, 0, MidpointRounding.AwayFromZero);
+            var netKop = (int)Math.Round(l.Amount * 100m, 0, MidpointRounding.AwayFromZero);
+            var discKop = Math.Max(0, grossKop - netKop);
+            return (object)new
+            {
+                good = new
+                {
+                    code = l.ProductId.ToString("N")[..16],
+                    name = TruncateName(l.Product?.Name ?? "Товар"),
+                    price = (int)Math.Round(l.Price * 100m, 0, MidpointRounding.AwayFromZero)
+                },
+                quantity = Math.Max(1, (int)Math.Round(l.Quantity * 1000m, 0, MidpointRounding.AwayFromZero)),
+                is_return = isReturn,
+                discounts = discKop > 0
+                    ? new[] { new { type = "DISCOUNT", mode = "VALUE", value = discKop } }
+                    : Array.Empty<object>()
+            };
+        }).ToArray();
+
+    private static object[] BuildReceiptDiscounts(Document doc)
+    {
+        var nonMonKop = (int)Math.Round((doc.PaidBonus + doc.PaidGiftCert) * 100m, 0, MidpointRounding.AwayFromZero);
+        if (nonMonKop <= 0) return [];
+        var totalKop = (int)Math.Round(doc.TotalAmount * 100m, 0, MidpointRounding.AwayFromZero);
+        return [new { type = "DISCOUNT", mode = "VALUE", value = Math.Min(totalKop, nonMonKop) }];
+    }
+
     private static object[] BuildPayments(Document doc)
     {
+        var totalKop = (int)Math.Round(doc.TotalAmount * 100m, 0, MidpointRounding.AwayFromZero);
+        var nonMonKop = Math.Min(totalKop, (int)Math.Round((doc.PaidBonus + doc.PaidGiftCert) * 100m, 0, MidpointRounding.AwayFromZero));
+        var dueKop = Math.Max(0, totalKop - nonMonKop);
+
+        var cardKop = Math.Min(dueKop, Math.Max(0, (int)Math.Round(doc.PaidCard * 100m, 0, MidpointRounding.AwayFromZero)));
+        var cashKop = Math.Min(Math.Max(0, dueKop - cardKop), Math.Max(0, (int)Math.Round(doc.PaidCash * 100m, 0, MidpointRounding.AwayFromZero)));
+
         var list = new List<object>();
-        if (doc.PaidCash > 0)
-            list.Add(new { type = "CASH", value = (int)Math.Round(doc.PaidCash * 100) });
-        if (doc.PaidCard > 0)
-            list.Add(new { type = "CASHLESS", value = (int)Math.Round(doc.PaidCard * 100) });
-        if (list.Count == 0)
-            list.Add(new { type = "CASH", value = (int)Math.Round(doc.TotalAmount * 100) });
+        if (cashKop > 0)
+            list.Add(new { type = "CASH", value = cashKop });
+        if (cardKop > 0)
+            list.Add(new { type = "CASHLESS", value = cardKop });
+        if (list.Count == 0 && dueKop > 0)
+            list.Add(new { type = "CASH", value = dueKop });
         return list.ToArray();
     }
 

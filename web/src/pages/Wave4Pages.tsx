@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
 import { api, type Product, type Warehouse, type Doc, DocumentType, money } from '../api/client'
 
 export function PeriodsPage() {
@@ -213,7 +212,17 @@ export function StoreOrdersPage() {
 export function CompanyPage() {
   const [c, setC] = useState<any>(null)
   const [msg, setMsg] = useState('')
-  useEffect(() => { api('/api/company').then(setC) }, [])
+  const [err, setErr] = useState('')
+  const [loading, setLoading] = useState(true)
+  useEffect(() => {
+    setLoading(true)
+    api('/api/company')
+      .then(setC)
+      .catch((e) => setErr(e instanceof Error ? e.message : 'Помилка завантаження'))
+      .finally(() => setLoading(false))
+  }, [])
+  if (loading) return <div className="muted">Завантаження…</div>
+  if (err) return <div className="error-box" role="alert">{err}</div>
   if (!c) return null
   return (
     <div>
@@ -221,8 +230,13 @@ export function CompanyPage() {
       {msg && <div className="card">{msg}</div>}
       <form className="card" onSubmit={async (e) => {
         e.preventDefault()
-        await api('/api/company', { method: 'PUT', body: JSON.stringify(c) })
-        setMsg('Збережено')
+        setErr('')
+        try {
+          await api('/api/company', { method: 'PUT', body: JSON.stringify(c) })
+          setMsg('Збережено')
+        } catch (ex) {
+          setErr(ex instanceof Error ? ex.message : 'Помилка збереження')
+        }
       }}>
         <div className="grid-2">
           <input value={c.name || ''} onChange={(e) => setC({ ...c, name: e.target.value })} placeholder="Назва" />
@@ -241,21 +255,29 @@ export function ExtendedReportsPage() {
   const [turnover, setTurnover] = useState<any[]>([])
   const [suppliers, setSuppliers] = useState<any[]>([])
   const [inv, setInv] = useState<any>(null)
+  const [loading, setLoading] = useState(true)
+  const [err, setErr] = useState('')
 
   useEffect(() => {
+    setLoading(true)
     Promise.all([
       api('/api/reports/cash'),
       api('/api/reports/turnover'),
       api('/api/reports/suppliers'),
       api('/api/reports/inventory-value'),
-    ]).then(([c, t, s, i]) => {
-      setCash(c); setTurnover(t as any[]); setSuppliers(s as any[]); setInv(i)
-    })
+    ])
+      .then(([c, t, s, i]) => {
+        setCash(c); setTurnover(t as any[]); setSuppliers(s as any[]); setInv(i)
+      })
+      .catch((e) => setErr(e instanceof Error ? e.message : 'Помилка завантаження звітів'))
+      .finally(() => setLoading(false))
   }, [])
 
   return (
     <div>
       <h1 className="page-title">Розширені звіти</h1>
+      {err && <div className="error-box" role="alert">{err}</div>}
+      {loading && <div className="muted">Завантаження…</div>}
       {cash && (
         <div className="grid-2" style={{ marginBottom: 12 }}>
           <div className="card"><div className="muted">Каса (готівка)</div><div style={{ fontSize: '1.5rem', fontWeight: 700 }}>{money(cash.cash)}</div></div>
@@ -267,7 +289,7 @@ export function ExtendedReportsPage() {
       <div className="card" style={{ padding: 0, marginBottom: 12 }}>
         <h3 style={{ padding: '1rem 1rem 0', margin: 0 }}>Обіг товарів</h3>
         <table>
-          <thead><tr><th>Товар</th><th>Прихід</th><th>Витрата</th><th>Net</th></tr></thead>
+          <thead><tr><th>Товар</th><th>Прихід</th><th>Витрата</th><th>Нетто</th></tr></thead>
           <tbody>{turnover.slice(0, 30).map((r) => (
             <tr key={r.productId}><td>{r.name}</td><td>{r.inQty}</td><td>{r.outQty}</td><td>{r.net}</td></tr>
           ))}</tbody>
@@ -281,52 +303,6 @@ export function ExtendedReportsPage() {
             <tr key={s.partnerId}><td>{s.name}</td><td>{s.docs}</td><td>{money(s.sum)}</td></tr>
           ))}</tbody>
         </table>
-      </div>
-    </div>
-  )
-}
-
-/** Command palette overlay */
-export function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const [q, setQ] = useState('')
-  const [hits, setHits] = useState<any[]>([])
-
-  useEffect(() => {
-    if (!open) return
-    const t = setTimeout(() => {
-      if (q.trim().length < 1) { setHits([]); return }
-      api<any[]>(`/api/search?q=${encodeURIComponent(q)}`).then(setHits).catch(() => setHits([]))
-    }, 200)
-    return () => clearTimeout(t)
-  }, [q, open])
-
-  if (!open) return null
-  return (
-    <div className="pos-modal" onClick={onClose}>
-      <div className="pos-modal-card" onClick={(e) => e.stopPropagation()} style={{ width: 'min(560px, 100%)' }}>
-        <input
-          autoFocus
-          placeholder="Пошук товарів, партнерів, документів… (Ctrl+K)"
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          style={{ width: '100%', fontSize: '1.1rem', padding: '0.75rem' }}
-        />
-        <div style={{ maxHeight: 320, overflow: 'auto', marginTop: 8 }}>
-          {hits.map((h, i) => (
-            <div key={i} style={{ padding: '0.5rem', borderBottom: '1px solid var(--border)' }}>
-              <span className="badge badge-ok">{h.type}</span>{' '}
-              <strong>{h.title}</strong>
-              <div className="muted" style={{ fontSize: '0.85rem' }}>{h.subtitle}</div>
-            </div>
-          ))}
-          {q && hits.length === 0 && <div className="empty">Нічого не знайдено</div>}
-        </div>
-        <div className="muted" style={{ fontSize: '0.8rem', marginTop: 8 }}>
-          Швидкі посилання:{' '}
-          <Link to="/pos" onClick={onClose}>Каса</Link> ·{' '}
-          <Link to="/receipts" onClick={onClose}>Прихід</Link> ·{' '}
-          <Link to="/reports" onClick={onClose}>Звіти</Link>
-        </div>
       </div>
     </div>
   )

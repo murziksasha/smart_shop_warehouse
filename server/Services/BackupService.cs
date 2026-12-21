@@ -33,6 +33,10 @@ public class BackupService(IConfiguration config, ILogger<BackupService> log)
     /// <summary>Хвиля 14: бекап перед schema upgrade.</summary>
     public Task<BackupInfo> CreatePreUpgradeAsync() => CreateInternalAsync("pre-upgrade");
 
+    /// <summary>Wave 44: end-of-day backup (prefix day-YYYYMMDD).</summary>
+    public Task<BackupInfo> CreateDayAsync() =>
+        CreateInternalAsync($"day-{DateTime.Now:yyyyMMdd}");
+
     private async Task<BackupInfo> CreateInternalAsync(string prefix)
     {
         var provider = config["Database:Provider"] ?? "Sqlite";
@@ -63,16 +67,50 @@ public class BackupService(IConfiguration config, ILogger<BackupService> log)
     }
 
     /// <summary>Перевірка, що файл — валідний SQLite SoftForTorg.</summary>
+    public static string? SanitizeFileName(string? fileName)
+    {
+        if (string.IsNullOrWhiteSpace(fileName)) return null;
+        var trimmed = fileName.Trim();
+        if (trimmed.Contains("..", StringComparison.Ordinal)) return null;
+        // Only basename; reject path segments and traversal
+        var name = Path.GetFileName(trimmed);
+        if (string.IsNullOrWhiteSpace(name)
+            || name is "." or ".."
+            || name.Contains(';')
+            || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
+            || !name.EndsWith(".db", StringComparison.OrdinalIgnoreCase))
+            return null;
+        return name;
+    }
+
+    private string? ResolveBackupFile(string? fileName)
+    {
+        var safe = SanitizeFileName(fileName);
+        if (safe is null) return null;
+        var root = Path.GetFullPath(BackupDir)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var path = Path.GetFullPath(Path.Combine(root, safe));
+        var prefix = root + Path.DirectorySeparatorChar;
+        if (!path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            return null;
+        return path;
+    }
+
     public async Task<(bool Ok, string Message)> VerifyAsync(string fileName)
     {
-        if (fileName.Contains("..") || fileName.Contains('/') || fileName.Contains('\\'))
+        var path = ResolveBackupFile(fileName);
+        if (path is null)
             return (false, "Некоректна назва");
-        var path = Path.Combine(BackupDir, fileName);
         if (!File.Exists(path))
             return (false, "Файл не знайдено");
         try
         {
-            await using var conn = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={path}");
+            var cs = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+            {
+                DataSource = path,
+                Mode = Microsoft.Data.Sqlite.SqliteOpenMode.ReadOnly
+            }.ToString();
+            await using var conn = new Microsoft.Data.Sqlite.SqliteConnection(cs);
             await conn.OpenAsync();
             await using var cmd = conn.CreateCommand();
             cmd.CommandText = "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('Users','Products','Documents')";
@@ -102,14 +140,15 @@ public class BackupService(IConfiguration config, ILogger<BackupService> log)
 
     public async Task RestoreAsync(string fileName)
     {
-        if (fileName.Contains("..") || fileName.Contains('/') || fileName.Contains('\\'))
-            throw new InvalidOperationException("Некоректна назва файлу.");
+        var safe = SanitizeFileName(fileName)
+            ?? throw new InvalidOperationException("Некоректна назва файлу.");
 
-        var verify = await VerifyAsync(fileName);
+        var verify = await VerifyAsync(safe);
         if (!verify.Ok)
             throw new InvalidOperationException($"Бекап пошкоджений: {verify.Message}");
 
-        var src = Path.Combine(BackupDir, fileName);
+        var src = ResolveBackupFile(safe)
+            ?? throw new InvalidOperationException("Некоректна назва файлу.");
         var dest = ResolveSqlitePath();
 
         // safety snapshot of current DB before overwrite
@@ -126,6 +165,7 @@ public class BackupService(IConfiguration config, ILogger<BackupService> log)
             log.LogWarning(ex, "Could not create pre-restore snapshot");
         }
 
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
         await using (var input = File.OpenRead(src))
         await using (var output = File.Create(dest))
             await input.CopyToAsync(output);
@@ -137,11 +177,13 @@ public class BackupService(IConfiguration config, ILogger<BackupService> log)
             if (File.Exists(side)) File.Copy(side, destSide, true);
             else if (File.Exists(destSide)) File.Delete(destSide);
         }
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
 
-        log.LogWarning("Database restored from {File}. Restart recommended.", fileName);
+        log.LogWarning("Database restored from {File}. Restart recommended.", safe);
     }
 
-    public string GetBackupPath(string fileName) => Path.Combine(BackupDir, fileName);
+    public string GetBackupPath(string fileName) =>
+        ResolveBackupFile(fileName) ?? throw new InvalidOperationException("Некоректна назва файлу.");
 
     public List<BackupInfo> ListAll()
     {

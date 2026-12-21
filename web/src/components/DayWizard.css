@@ -1,0 +1,79 @@
+.day-wizard {
+  margin-bottom: 1.25rem;
+}
+
+.day-wizard-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 1rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.75rem;
+}
+
+.day-wizard-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+  margin-bottom: 0.85rem;
+}
+
+.day-wizard-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--primary), var(--success));
+  transition: width 0.25s ease;
+}
+
+.day-wizard-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.day-wizard-steps li.done {
+  opacity: 0.65;
+}
+
+.day-wizard-check {
+  display: grid;
+  grid-template-columns: auto auto 1fr;
+  gap: 0.55rem 0.65rem;
+  align-items: start;
+  cursor: pointer;
+}
+
+.day-wizard-num {
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  border: 1px solid var(--border);
+  display: grid;
+  place-items: center;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.day-wizard-title {
+  font-weight: 600;
+}
+
+.day-wizard-link {
+  display: inline-block;
+  margin-top: 0.25rem;
+  color: var(--primary);
+  font-weight: 600;
+  font-size: 0.9rem;
+}
+
+.day-wizard-link:hover {
+  text-decoration: underline;
+}
+
+.day-wizard-reopen {
+  margin-bottom: 1rem;
+}

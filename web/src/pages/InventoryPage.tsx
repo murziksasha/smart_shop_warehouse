@@ -173,18 +173,24 @@ export function InventoryPage() {
     const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(';')).join('\n')
     const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' })
     const a = document.createElement('a')
-    a.href = URL.createObjectURL(blob)
+    const url = URL.createObjectURL(blob)
+    a.href = url
     a.download = `inventory-variance-${new Date().toISOString().slice(0, 10)}.csv`
     a.click()
+    URL.revokeObjectURL(url)
   }
 
   return (
-    <div>
-      <h1 className="page-title">Інвентаризація</h1>
-      <p className="page-sub">
-        Факт vs облік · звіт розбіжностей · чернетка перерахунку (хвиля 17)
-      </p>
-      {error && <div className="error-box">{error}</div>}
+    <div data-testid="inventory-page">
+      <div className="page-header" data-testid="page-header">
+        <h1 className="page-title">Інвентаризація</h1>
+        <p className="page-sub">Факт vs облік · звіт розбіжностей · перерахунок</p>
+      </div>
+      {error && (
+        <div className="error-box" role="alert">
+          {error}
+        </div>
+      )}
       {ok && (
         <div className="card" style={{ marginBottom: '1rem', borderColor: 'rgba(34,197,94,0.4)' }}>
           {ok}
@@ -259,10 +265,10 @@ export function InventoryPage() {
                         }
                       />
                     </td>
-                    <td style={{ color: d === 0 ? undefined : d > 0 ? '#4ade80' : '#f87171' }}>
+                    <td style={{ color: d === 0 ? undefined : d > 0 ? 'var(--status-ok-fg)' : 'var(--status-err-fg)' }}>
                       {d.toFixed(3)}
                     </td>
-                    <td style={{ color: d === 0 ? undefined : d > 0 ? '#4ade80' : '#f87171' }}>
+                    <td style={{ color: d === 0 ? undefined : d > 0 ? 'var(--status-ok-fg)' : 'var(--status-err-fg)' }}>
                       {(d * l.avg).toFixed(2)}
                     </td>
                   </tr>
@@ -330,7 +336,7 @@ export function InventoryPage() {
                       <td>{l.name}</td>
                       <td>{l.bookQty}</td>
                       <td>{l.factQty}</td>
-                      <td style={{ color: l.varianceQty > 0 ? '#4ade80' : '#f87171' }}>
+                      <td style={{ color: l.varianceQty > 0 ? 'var(--status-ok-fg)' : 'var(--status-err-fg)' }}>
                         {l.varianceQty}
                       </td>
                       <td>{l.varianceValue?.toFixed?.(2) ?? l.varianceValue}</td>

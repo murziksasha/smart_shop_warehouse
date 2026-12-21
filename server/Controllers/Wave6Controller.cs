@@ -56,7 +56,7 @@ public class Wave6Controller(
 
             if (request.PercentMarkup is { } pct && pct != 0)
             {
-                p.RetailPrice = Math.Round(p.RetailPrice * (1 + pct / 100m), 2);
+                p.RetailPrice = Math.Round(p.RetailPrice * (1 + pct / 100m), 2, MidpointRounding.AwayFromZero);
             }
             else
             {
@@ -73,6 +73,9 @@ public class Wave6Controller(
         await db.SaveChangesAsync();
         await audit.LogAsync(UserId(), "bulk_reprice", "Product", null, $"count={updated}");
         await realtime.NotifyToastAsync("Переоцінка", $"Оновлено цін: {updated}", "/products");
+        // notify clients to refresh product grids
+        foreach (var id in request.Items.Select(i => i.ProductId).Distinct().Take(50))
+            await realtime.NotifyProductChangedAsync(id, "bulk_reprice");
         return Ok(new { updated });
     }
 
@@ -89,34 +92,9 @@ public class Wave6Controller(
     public ActionResult ValidateBarcode(string code) =>
         Ok(new { barcode = code, valid = BarcodeUtil.ValidateEan13(code) });
 
-    /// <summary>Експорт журналу аудиту у CSV.</summary>
-    [HttpGet("audit/export")]
-    [RequirePermission(Permissions.SettingsManage)]
-    public async Task<IActionResult> ExportAudit([FromQuery] int take = 5000)
-    {
-        var rows = await db.AuditLogs
-            .OrderByDescending(a => a.CreatedAt)
-            .Take(Math.Clamp(take, 1, 50000))
-            .ToListAsync();
-
-        var sb = new StringBuilder();
-        sb.AppendLine("CreatedAt;UserId;Action;EntityType;EntityId;Details");
-        foreach (var a in rows)
-        {
-            sb.Append(a.CreatedAt.ToString("o", CultureInfo.InvariantCulture)).Append(';')
-                .Append(a.UserId).Append(';')
-                .Append(Escape(a.Action)).Append(';')
-                .Append(Escape(a.EntityType)).Append(';')
-                .Append(Escape(a.EntityId)).Append(';')
-                .Append(Escape(a.Details)).AppendLine();
-        }
-
-        var bytes = Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes(sb.ToString())).ToArray();
-        return File(bytes, "text/csv; charset=utf-8", $"audit-{DateTime.UtcNow:yyyyMMdd-HHmm}.csv");
-    }
-
     /// <summary>Швидка статистика для баннера сповіщень.</summary>
     [HttpGet("notifications/summary")]
+    [RequirePermission(Permissions.PosUse, Permissions.DocumentsView, Permissions.WarehouseView, Permissions.ReportsView, Permissions.SettingsManage)]
     public async Task<ActionResult> NotifSummary()
     {
         await notifications.RefreshLowStockAsync();
@@ -155,17 +133,24 @@ public class Wave6Controller(
             })
             .ToListAsync();
 
+        var settlements = await db.PartnerSettlements.AsNoTracking()
+            .Select(s => new { s.PartnerId, s.Kind, s.Amount })
+            .ToListAsync();
+
         var items = partners.Select(p =>
         {
             var pd = docs.Where(d => d.PartnerId == p.Id).ToList();
-            // клієнт винен: рахунки не Paid
-            var receivable = pd
+            var ps = settlements.Where(s => s.PartnerId == p.Id).ToList();
+            var settledFromCustomer = ps.Where(s => s.Kind == "from_customer").Sum(s => s.Amount);
+            var settledToSupplier = ps.Where(s => s.Kind == "to_supplier").Sum(s => s.Amount);
+            // клієнт винен: рахунки не Paid мінус окремі взаєморозрахунки
+            var receivable = Math.Max(0, pd
                 .Where(d => d.Type == DocumentType.Invoice && d.InvoiceStage != InvoiceStage.Paid && d.InvoiceStage != InvoiceStage.Cancelled)
-                .Sum(d => Math.Max(0, d.TotalAmount - (d.PaidCash + d.PaidCard + d.PaidBonus + d.PaidGiftCert)));
-            // ми винні постачальнику: приходи без повної оплати (paid fields)
-            var payable = pd
+                .Sum(d => Math.Max(0, d.TotalAmount - (d.PaidCash + d.PaidCard + d.PaidBonus + d.PaidGiftCert))) - settledFromCustomer);
+            // ми винні постачальнику: приходи без повної оплати мінус оплати постачальнику
+            var payable = Math.Max(0, pd
                 .Where(d => d.Type == DocumentType.Receipt)
-                .Sum(d => Math.Max(0, d.TotalAmount - (d.PaidCash + d.PaidCard)));
+                .Sum(d => Math.Max(0, d.TotalAmount - (d.PaidCash + d.PaidCard))) - settledToSupplier);
             return new
             {
                 p.Id,
@@ -199,20 +184,23 @@ public class Wave6Controller(
     {
         var f = (from ?? DateTime.UtcNow.AddDays(-30)).Date;
         var t = (to ?? DateTime.UtcNow).Date.AddDays(1);
-        var sales = await db.Documents
+        var saleLines = await db.Documents.AsNoTracking()
             .Where(d => d.Type == DocumentType.Sale && d.Status == DocumentStatus.Posted
                         && d.PostedAt >= f && d.PostedAt < t)
             .SelectMany(d => d.Lines)
+            .Select(l => new { l.ProductId, l.Quantity, l.Amount })
+            .ToListAsync();
+        var sales = saleLines
             .GroupBy(l => l.ProductId)
             .Select(g => new
             {
                 ProductId = g.Key,
                 Qty = g.Sum(x => x.Quantity),
-                Amount = g.Sum(x => x.Quantity * x.Price * (1 - x.DiscountPercent / 100m))
+                Amount = g.Sum(x => x.Amount)
             })
             .OrderByDescending(x => x.Amount)
             .Take(Math.Clamp(take, 1, 100))
-            .ToListAsync();
+            .ToList();
 
         var productIds = sales.Select(s => s.ProductId).ToList();
         var names = await db.Products.Where(p => productIds.Contains(p.Id))
@@ -229,6 +217,7 @@ public class Wave6Controller(
 
     /// <summary>Пінг realtime (для перевірки SignalR з API).</summary>
     [HttpPost("realtime/ping")]
+    [RequirePermission(Permissions.SettingsManage)]
     public async Task<ActionResult> RealtimePing()
     {
         await realtime.NotifyToastAsync("Система", "Realtime OK (хвиля 6)", "/");

@@ -17,7 +17,7 @@ public record CashShiftDto(
     bool IsOpen
 );
 
-public class CashShiftService(AppDbContext db, AuditService audit)
+public class CashShiftService(AppDbContext db, AuditService audit, PeriodService? periods = null)
 {
     public async Task<CashShiftDto?> GetOpenAsync(Guid accountingCenterId)
     {
@@ -30,6 +30,11 @@ public class CashShiftService(AppDbContext db, AuditService audit)
 
     public async Task<CashShiftDto> OpenAsync(Guid accountingCenterId, Guid userId, decimal openingCash)
     {
+        if (openingCash < 0)
+            throw new InvalidOperationException("Початковий залишок не може бути від'ємним.");
+        if (periods is not null)
+            await periods.EnsureNotClosedAsync(DateTime.UtcNow);
+
         var existing = await db.CashShifts
             .FirstOrDefaultAsync(s => s.AccountingCenterId == accountingCenterId && s.IsOpen);
         if (existing is not null)
@@ -46,7 +51,14 @@ public class CashShiftService(AppDbContext db, AuditService audit)
             IsOpen = true
         };
         db.CashShifts.Add(shift);
-        await db.SaveChangesAsync();
+        try
+        {
+            await db.SaveChangesAsync();
+        }
+        catch (DbUpdateException)
+        {
+            throw new InvalidOperationException("Зміна вже відкрита.");
+        }
         await audit.LogAsync(userId, "open", "CashShift", shift.Id.ToString());
 
         return (await GetByIdAsync(shift.Id))!;
@@ -54,18 +66,27 @@ public class CashShiftService(AppDbContext db, AuditService audit)
 
     public async Task<CashShiftDto> CloseAsync(Guid shiftId, Guid userId, decimal closingCash)
     {
-        var shift = await db.CashShifts.FindAsync(shiftId)
-            ?? throw new InvalidOperationException("Зміну не знайдено.");
-        if (!shift.IsOpen)
-            throw new InvalidOperationException("Зміна вже закрита.");
+        if (closingCash < 0)
+            throw new InvalidOperationException("Кінцевий залишок не може бути від'ємним.");
+        if (periods is not null)
+            await periods.EnsureNotClosedAsync(DateTime.UtcNow);
 
-        shift.IsOpen = false;
-        shift.ClosedAt = DateTime.UtcNow;
-        shift.ClosedByUserId = userId;
-        shift.ClosingCash = closingCash;
-        await db.SaveChangesAsync();
-        await audit.LogAsync(userId, "close", "CashShift", shift.Id.ToString());
-        return (await GetByIdAsync(shift.Id))!;
+        var now = DateTime.UtcNow;
+        var updated = await db.CashShifts
+            .Where(s => s.Id == shiftId && s.IsOpen)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(x => x.IsOpen, false)
+                .SetProperty(x => x.ClosedAt, now)
+                .SetProperty(x => x.ClosedByUserId, userId)
+                .SetProperty(x => x.ClosingCash, closingCash));
+        if (updated == 0)
+        {
+            var exists = await db.CashShifts.AnyAsync(s => s.Id == shiftId);
+            throw new InvalidOperationException(exists ? "Зміна вже закрита." : "Зміну не знайдено.");
+        }
+
+        await audit.LogAsync(userId, "close", "CashShift", shiftId.ToString());
+        return (await GetByIdAsync(shiftId))!;
     }
 
     public async Task<CashShiftDto?> GetByIdAsync(Guid id)

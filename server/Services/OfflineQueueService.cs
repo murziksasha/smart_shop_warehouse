@@ -8,7 +8,7 @@ namespace SoftForTorg.Server.Services;
 
 public class OfflineQueueService(AppDbContext db, DocumentService documents, ILogger<OfflineQueueService> log)
 {
-    public async Task<object> EnqueueAsync(string clientKey, string payloadJson)
+    public async Task<object> EnqueueAsync(string clientKey, string payloadJson, Guid? userId = null)
     {
         var existing = await db.OfflineQueue.FirstOrDefaultAsync(x => x.ClientKey == clientKey);
         if (existing is not null)
@@ -27,6 +27,7 @@ public class OfflineQueueService(AppDbContext db, DocumentService documents, ILo
         {
             ClientKey = clientKey,
             PayloadJson = payloadJson,
+            UserId = userId,
             Status = OfflineQueueStatus.Pending
         };
         db.OfflineQueue.Add(item);
@@ -68,9 +69,8 @@ public class OfflineQueueService(AppDbContext db, DocumentService documents, ILo
                 new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
                 ?? throw new InvalidOperationException("Порожній payload.");
 
-            // userId з payload або system
-            var userId = await db.Users.Select(u => u.Id).FirstAsync();
-            req = req with { PostImmediately = true };
+            var userId = item.UserId ?? await db.Users.Select(u => u.Id).FirstAsync();
+            req = req with { PostImmediately = true, SkipFiscal = false };
             var doc = await documents.CreateAsync(req, userId);
 
             item.Status = OfflineQueueStatus.Processed;

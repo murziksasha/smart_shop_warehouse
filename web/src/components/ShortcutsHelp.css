@@ -1,0 +1,25 @@
+.shortcuts-card {
+  width: min(520px, 100%);
+}
+
+.shortcuts-grid {
+  display: grid;
+  gap: 1rem;
+}
+
+.shortcuts-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+
+.shortcuts-table td {
+  padding: 0.35rem 0.4rem;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+
+.shortcuts-table td:first-child {
+  width: 7.5rem;
+  white-space: nowrap;
+}

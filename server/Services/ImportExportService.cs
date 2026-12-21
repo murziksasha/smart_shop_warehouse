@@ -75,9 +75,10 @@ public class ImportExportService(AppDbContext db, AuditService audit)
             if (string.IsNullOrWhiteSpace(name)) continue;
 
             var unit = cols.ElementAtOrDefault(3) is { Length: > 0 } u ? u : "шт";
-            var purchase = ParseDec(cols.ElementAtOrDefault(4));
-            var retail = ParseDec(cols.ElementAtOrDefault(5));
-            var wholesale = ParseDecNullable(cols.ElementAtOrDefault(6));
+            var purchase = Math.Max(0m, ParseDec(cols.ElementAtOrDefault(4)));
+            var retail = Math.Max(0m, ParseDec(cols.ElementAtOrDefault(5)));
+            var wholesaleRaw = ParseDecNullable(cols.ElementAtOrDefault(6));
+            var wholesale = wholesaleRaw.HasValue ? Math.Max(0m, wholesaleRaw.Value) : (decimal?)null;
             var typeName = EmptyToNull(cols.ElementAtOrDefault(7));
             var isService = cols.ElementAtOrDefault(8) is "1" or "true" or "TRUE";
 
@@ -150,12 +151,14 @@ public class ImportExportService(AppDbContext db, AuditService audit)
             var name = cols[0].Trim();
             if (string.IsNullOrWhiteSpace(name)) continue;
 
-            var kind = int.TryParse(cols.ElementAtOrDefault(1), out var k) ? (PartnerKind)k : PartnerKind.Customer;
+            var kind = int.TryParse(cols.ElementAtOrDefault(1), out var k) && Enum.IsDefined(typeof(PartnerKind), k)
+                ? (PartnerKind)k
+                : PartnerKind.Customer;
             var phone = EmptyToNull(cols.ElementAtOrDefault(2));
             var email = EmptyToNull(cols.ElementAtOrDefault(3));
             var card = EmptyToNull(cols.ElementAtOrDefault(4));
-            var discount = ParseDec(cols.ElementAtOrDefault(5));
-            var bonus = ParseDec(cols.ElementAtOrDefault(6));
+            var discount = Math.Clamp(ParseDec(cols.ElementAtOrDefault(5)), 0m, 100m);
+            var bonus = Math.Max(0m, ParseDec(cols.ElementAtOrDefault(6)));
             var address = EmptyToNull(cols.ElementAtOrDefault(7));
 
             Partner? partner = null;
@@ -200,13 +203,7 @@ public class ImportExportService(AppDbContext db, AuditService audit)
         return (created, updated);
     }
 
-    private static string Csv(string? v)
-    {
-        v ??= "";
-        if (v.Contains(';') || v.Contains('"') || v.Contains('\n'))
-            return $"\"{v.Replace("\"", "\"\"")}\"";
-        return v;
-    }
+    private static string Csv(string? v) => CsvUtil.Escape(v);
 
     private static string? EmptyToNull(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
 

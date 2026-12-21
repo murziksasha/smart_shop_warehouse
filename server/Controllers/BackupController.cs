@@ -30,6 +30,20 @@ public class BackupController(BackupService backups) : ControllerBase
         }
     }
 
+    /// <summary>Wave 44: quick end-of-day backup (file prefix day-YYYYMMDD-…).</summary>
+    [HttpPost("day")]
+    public async Task<ActionResult> CreateDay()
+    {
+        try
+        {
+            return Ok(await backups.CreateDayAsync());
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
     [HttpGet("verify/{fileName}")]
     public async Task<ActionResult> Verify(string fileName)
     {
