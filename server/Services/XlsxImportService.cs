@@ -178,6 +178,46 @@ public class XlsxImportService(AppDbContext db, AuditService audit)
     public static List<ProductImportRowDto> ParseXlsx(Stream stream) =>
         RowsToDtos(ParseXlsxToTable(stream));
 
+    private const long MaxUncompressedXmlBytes = 32L * 1024 * 1024;
+
+    private static XDocument LoadSafeXml(ZipArchiveEntry entry)
+    {
+        if (entry.Length > MaxUncompressedXmlBytes)
+            throw new InvalidOperationException("Файл XLSX перевищує допустимий розмір.");
+        using var raw = entry.Open();
+        using var bounded = new LimitedReadStream(raw, MaxUncompressedXmlBytes);
+        var settings = new System.Xml.XmlReaderSettings
+        {
+            DtdProcessing = System.Xml.DtdProcessing.Prohibit,
+            XmlResolver = null,
+            MaxCharactersInDocument = 20_000_000
+        };
+        using var reader = System.Xml.XmlReader.Create(bounded, settings);
+        return XDocument.Load(reader);
+    }
+
+    private sealed class LimitedReadStream(Stream inner, long maxBytes) : Stream
+    {
+        private long _read;
+        public override bool CanRead => inner.CanRead;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => _read; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var n = inner.Read(buffer, offset, count);
+            _read += n;
+            if (_read > maxBytes)
+                throw new InvalidOperationException("Розпакований XML у XLSX перевищує ліміт.");
+            return n;
+        }
+    }
+
     /// <summary>Wave 39: raw table from XLSX for partners / generic import.</summary>
     public static List<List<string>> ParseXlsxToTable(Stream stream)
     {
@@ -186,8 +226,7 @@ public class XlsxImportService(AppDbContext db, AuditService audit)
         var sheetEntry = zip.GetEntry("xl/worksheets/sheet1.xml")
             ?? zip.Entries.FirstOrDefault(e => e.FullName.Contains("worksheets/sheet", StringComparison.OrdinalIgnoreCase))
             ?? throw new InvalidOperationException("У XLSX немає worksheet");
-        using var sheetStream = sheetEntry.Open();
-        var doc = XDocument.Load(sheetStream);
+        var doc = LoadSafeXml(sheetEntry);
         XNamespace ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 
         var rows = new List<List<string>>();
@@ -286,8 +325,7 @@ public class XlsxImportService(AppDbContext db, AuditService audit)
     {
         var entry = zip.GetEntry("xl/sharedStrings.xml");
         if (entry is null) return [];
-        using var s = entry.Open();
-        var doc = XDocument.Load(s);
+        var doc = LoadSafeXml(entry);
         XNamespace ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
         return doc.Descendants(ns + "si")
             .Select(si => string.Concat(si.Descendants(ns + "t").Select(t => t.Value)))

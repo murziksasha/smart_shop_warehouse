@@ -91,7 +91,12 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             }
         };
     });
-builder.Services.AddAuthorization();
+builder.Services.AddAuthorization(options =>
+{
+    options.FallbackPolicy = new Microsoft.AspNetCore.Authorization.AuthorizationPolicyBuilder()
+        .RequireAuthenticatedUser()
+        .Build();
+});
 
 builder.Services.AddScoped<AuthService>();
 builder.Services.AddScoped<SequenceService>();
@@ -126,6 +131,7 @@ builder.Services.AddScoped<InventoryOfflineService>();
 builder.Services.AddScoped<DashboardService>();
 builder.Services.AddSingleton<TelemetryIngestService>();
 builder.Services.AddHttpContextAccessor();
+builder.Services.AddMemoryCache();
 builder.Services.AddScoped<WebAuthnService>();
 builder.Services.AddScoped<PriceHistoryService>();
 builder.Services.AddScoped<SchemaUpgradeService>();
@@ -238,11 +244,15 @@ var app = builder.Build();
 using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-    // Wave 8: non-destructive schema upgrade (no EnsureDeleted wipe)
-    await scope.ServiceProvider.GetRequiredService<SchemaUpgradeService>().UpgradeAsync();
-    await DbSeeder.SeedAsync(db);
-    await scope.ServiceProvider.GetRequiredService<TemplateService>().EnsureDefaultsAsync();
-    await AutoBackupHostedService.EnsureDefaultsAsync(db);
+    var upgrader = scope.ServiceProvider.GetRequiredService<SchemaUpgradeService>();
+    await upgrader.RunWithStartupLockAsync(async () =>
+    {
+        // Wave 8: non-destructive schema upgrade (no EnsureDeleted wipe)
+        await upgrader.UpgradeAsync();
+        await DbSeeder.SeedAsync(db);
+        await scope.ServiceProvider.GetRequiredService<TemplateService>().EnsureDefaultsAsync();
+        await AutoBackupHostedService.EnsureDefaultsAsync(db);
+    });
     SoftForTorg.Server.Services.HealthControllerVersion.Current =
         SoftForTorg.Server.Controllers.HealthController.AppVersion;
 }
@@ -288,7 +298,7 @@ app.MapControllers();
 app.MapHub<SoftForTorg.Server.Hubs.AppHub>(SoftForTorg.Server.Hubs.AppHub.Route);
 
 if (Directory.Exists(wwwroot))
-    app.MapFallbackToFile("index.html");
+    app.MapFallbackToFile("index.html").AllowAnonymous();
 
 var urls = builder.Configuration["Urls"] ?? "http://127.0.0.1:5080";
 app.Urls.Clear();

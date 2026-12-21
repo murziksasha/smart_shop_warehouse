@@ -930,12 +930,14 @@ export function TaxPage() {
       if (!res.ok) throw new Error(await res.text())
       const blob = await res.blob()
       const a = document.createElement('a')
-      a.href = URL.createObjectURL(blob)
+      const url = URL.createObjectURL(blob)
+      a.href = url
       a.download = `medoc-${form}-${Date.now()}.zip`
       a.click()
+      URL.revokeObjectURL(url)
       setMsg(`МЕДОК пакет ${form} завантажено`)
     } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Export fail')
+      setErr(e instanceof Error ? e.message : 'Помилка експорту')
     }
   }
 
@@ -1072,28 +1074,39 @@ export function MobileInventoryPage() {
     }
   }, [])
 
+  const loadWarehouseStock = async (id: string, force = false) => {
+    if (!id) return
+    try {
+      const stock = await api<any[]>(`/api/warehouse/stock?warehouseId=${id}`)
+      if (force || !localStorage.getItem(INV_CACHE_KEY)) {
+        setLines(stock.map((s) => ({ productId: s.productId, name: s.productName, book: s.quantity, fact: s.quantity })))
+      }
+    } catch {
+      /* offline */
+    }
+  }
+
   useEffect(() => {
     const cached = localStorage.getItem(INV_CACHE_KEY)
+    let cachedWid = ''
     if (cached) {
       try {
         const data = JSON.parse(cached)
         if (data.lines) setLines(data.lines)
-        if (data.wid) setWid(data.wid)
+        if (data.wid) {
+          cachedWid = data.wid
+          setWid(data.wid)
+        }
       } catch { /* ignore */ }
     }
     api<Warehouse[]>('/api/warehouse/warehouses').then(async (w) => {
       setWh(w)
-      const id = wid || w[0]?.id
+      const id = cachedWid || w[0]?.id
       if (id) {
         setWid(id)
-        try {
-          const stock = await api<any[]>(`/api/warehouse/stock?warehouseId=${id}`)
-          if (!cached) {
-            setLines(stock.map((s) => ({ productId: s.productId, name: s.productName, book: s.quantity, fact: s.quantity })))
-          }
-        } catch { /* offline */ }
+        await loadWarehouseStock(id, !cached)
       }
-    }).catch(() => {})
+    }).catch(() => setErr('Не вдалося завантажити склади'))
   }, [])
 
   useEffect(() => {
@@ -1199,8 +1212,13 @@ export function MobileInventoryPage() {
       {err && <div className="error-box" role="alert">{err}</div>}
       {msg && <div className="pos-msg" aria-live="polite">{msg}</div>}
       <select
+        aria-label="Склад інвентаризації"
         value={wid}
-        onChange={(e) => setWid(e.target.value)}
+        onChange={(e) => {
+          const nextId = e.target.value
+          setWid(nextId)
+          void loadWarehouseStock(nextId, true)
+        }}
         style={{ width: '100%', marginBottom: 8, minHeight: 44 }}
         data-testid="mobile-inv-warehouse"
       >

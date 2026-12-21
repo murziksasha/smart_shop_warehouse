@@ -35,6 +35,8 @@ public class Wave47Controller(
     {
         var shift = await db.CashShifts.AsNoTracking().FirstOrDefaultAsync(s => s.Id == id);
         if (shift is null) return NotFound(new { message = "Зміну не знайдено" });
+        if (!await User.CanAccessCenterAsync(db, UserId(), shift.AccountingCenterId, Permissions.ReportsView))
+            return Forbid();
 
         var baseReport = await reports.ShiftReportAsync(id);
 
@@ -62,13 +64,19 @@ public class Wave47Controller(
             ? Math.Round(baseReport.Revenue / salesCount, 2, MidpointRounding.AwayFromZero)
             : 0m;
 
-        // expected cash in drawer: opening + cash sales - cashbook out/collection + in
+        // expected cash in drawer: opening + net cash sales - net cash returns - cashbook out/collection + in
+        var returnCash = await db.Documents.AsNoTracking()
+            .Where(d => d.CashShiftId == id && d.Status == DocumentStatus.Posted && d.Type == DocumentType.CustomerReturn)
+            .Select(d => new { d.TotalAmount, d.PaidCash, d.PaidCard, d.PaidBonus, d.PaidGiftCert })
+            .ToListAsync();
+        var returnsCashOut = returnCash.Sum(r => Math.Min(r.PaidCash, Math.Max(0m, r.TotalAmount - r.PaidCard - r.PaidBonus - r.PaidGiftCert)));
+
         var cashMoves = await db.CashBookEntries.AsNoTracking()
             .Where(e => e.AccountingCenterId == shift.AccountingCenterId && e.EntryDate >= shift.OpenedAt)
             .ToListAsync();
         var cashIn = cashMoves.Where(e => e.Kind == "in").Sum(e => e.Amount);
         var cashOut = cashMoves.Where(e => e.Kind is "out" or "collection").Sum(e => e.Amount);
-        var expectedCash = shift.OpeningCash + baseReport.SalesCash - cashOut + cashIn;
+        var expectedCash = shift.OpeningCash + baseReport.SalesCash - returnsCashOut - cashOut + cashIn;
 
         var held = await db.HeldReceipts.AsNoTracking().CountAsync(h => h.UserId == UserId());
 
@@ -101,6 +109,8 @@ public class Wave47Controller(
             .Include(d => d.Lines)
             .FirstOrDefaultAsync(d => d.Id == id);
         if (src is null) return NotFound(new { message = "Документ не знайдено" });
+        if (!User.HasPermission(Permissions.DocumentsPost) && src.Type is not (DocumentType.Sale or DocumentType.CustomerReturn))
+            return Forbid();
         if (src.Lines.Count == 0)
             return BadRequest(new { message = "Немає рядків для копіювання" });
 
@@ -182,6 +192,8 @@ public class Wave47Controller(
     [RequirePermission(Permissions.PosUse, Permissions.FinanceEdit)]
     public async Task<ActionResult> PosCashMove([FromBody] PosCashMoveRequest body)
     {
+        if (!await User.CanAccessCenterAsync(db, UserId(), body.AccountingCenterId, Permissions.FinanceEdit))
+            return Forbid();
         try
         {
             var e = await cashBook.AddAsync(

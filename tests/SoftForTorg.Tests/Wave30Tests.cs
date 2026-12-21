@@ -17,12 +17,12 @@ public class Wave30Tests
     }
 
     [Fact]
-    public void TelemetryIngest_RejectsEmpty()
+    public async Task TelemetryIngest_RejectsEmpty()
     {
         var cfg = new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build();
         var log = new Microsoft.Extensions.Logging.Abstractions.NullLogger<TelemetryIngestService>();
         var svc = new TelemetryIngestService(cfg, log);
-        var result = svc.IngestAsync(new TelemetryIngestRequest([]), "test").GetAwaiter().GetResult();
+        var result = await svc.IngestAsync(new TelemetryIngestRequest([]), "test");
         var accepted = result.GetType().GetProperty("accepted")!.GetValue(result);
         Assert.Equal(0, accepted);
     }

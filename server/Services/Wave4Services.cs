@@ -68,38 +68,46 @@ public class PeriodService(AppDbContext db, AuditService audit)
             throw new InvalidOperationException("Можна видаляти статистику лише всередині закритих періодів.");
 
         var cutoff = before.Date.AddDays(1);
-        var docs = await db.Documents
-            .Include(d => d.Lines)
-            .Where(d => d.PostedAt != null && d.PostedAt < cutoff)
-            .ToListAsync();
-
-        var docIds = docs.Select(d => d.Id).ToList();
-        var movements = await db.StockMovements.Where(m => docIds.Contains(m.DocumentId)).ToListAsync();
-        var fiscal = await db.FiscalReceipts.Where(f => docIds.Contains(f.DocumentId)).ToListAsync();
-        var audits = await db.AuditLogs.Where(a => a.CreatedAt < cutoff).ToListAsync();
-
-        db.StockMovements.RemoveRange(movements);
-        db.FiscalReceipts.RemoveRange(fiscal);
-        db.DocumentLines.RemoveRange(docs.SelectMany(d => d.Lines));
-        db.Documents.RemoveRange(docs);
-        db.AuditLogs.RemoveRange(audits);
-
-        // offline queue old
-        var offline = await db.OfflineQueue.Where(o => o.CreatedAt < cutoff).ToListAsync();
-        db.OfflineQueue.RemoveRange(offline);
-
-        await db.SaveChangesAsync();
-        await audit.LogAsync(userId, "delete_stats", "ClosedPeriod", null,
-            $"before={before:yyyy-MM-dd}; docs={docs.Count}; movements={movements.Count}");
-
-        return new
+        await using var tx = await db.Database.BeginTransactionAsync();
+        try
         {
-            deletedDocuments = docs.Count,
-            deletedMovements = movements.Count,
-            deletedFiscal = fiscal.Count,
-            deletedAudit = audits.Count,
-            keepBalances
-        };
+            var docs = await db.Documents
+                .Include(d => d.Lines)
+                .Where(d => d.PostedAt != null && d.PostedAt < cutoff)
+                .ToListAsync();
+
+            var docIds = docs.Select(d => d.Id).ToList();
+            var movements = await db.StockMovements.Where(m => docIds.Contains(m.DocumentId)).ToListAsync();
+            var fiscal = await db.FiscalReceipts.Where(f => docIds.Contains(f.DocumentId)).ToListAsync();
+
+            db.StockMovements.RemoveRange(movements);
+            db.FiscalReceipts.RemoveRange(fiscal);
+            db.DocumentLines.RemoveRange(docs.SelectMany(d => d.Lines));
+            db.Documents.RemoveRange(docs);
+
+            // offline queue old
+            var offline = await db.OfflineQueue.Where(o => o.CreatedAt < cutoff).ToListAsync();
+            db.OfflineQueue.RemoveRange(offline);
+
+            await db.SaveChangesAsync();
+            await tx.CommitAsync();
+            await audit.LogAsync(userId, "delete_stats", "ClosedPeriod", null,
+                $"before={before:yyyy-MM-dd}; docs={docs.Count}; movements={movements.Count}");
+
+            return new
+            {
+                deletedDocuments = docs.Count,
+                deletedMovements = movements.Count,
+                deletedFiscal = fiscal.Count,
+                deletedAudit = 0,
+                keepBalances
+            };
+        }
+        catch
+        {
+            await tx.RollbackAsync();
+            throw;
+        }
     }
 
     public async Task<List<ClosedPeriod>> ListAsync() =>

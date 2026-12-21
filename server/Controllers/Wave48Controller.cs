@@ -140,11 +140,5 @@ public class Wave48Controller(
         return File(bytes, "text/csv; charset=utf-8", $"movements-{DateTime.UtcNow:yyyyMMddHHmm}.csv");
     }
 
-    static string Csv(string? s)
-    {
-        if (string.IsNullOrEmpty(s)) return "";
-        if (s.Contains(';') || s.Contains('"') || s.Contains('\n'))
-            return "\"" + s.Replace("\"", "\"\"") + "\"";
-        return s;
-    }
+    static string Csv(string? s) => CsvUtil.Escape(s);
 }

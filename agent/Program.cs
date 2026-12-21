@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using SoftForTorg.Agent.Devices;
@@ -62,9 +63,17 @@ public sealed class HardwareAgentHost(
         try
         {
             var path = ctx.Request.Url?.AbsolutePath.TrimEnd('/').ToLowerInvariant() ?? "";
-            ctx.Response.Headers.Add("Access-Control-Allow-Origin", "*");
-            ctx.Response.Headers.Add("Access-Control-Allow-Headers", "*");
-            ctx.Response.Headers.Add("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+            var origin = ctx.Request.Headers["Origin"];
+            var allowedOrigins = config.GetSection("Agent:AllowedOrigins").Get<string[]>()
+                ?? ["http://127.0.0.1:5080", "http://localhost:5080", "http://127.0.0.1:5173", "http://localhost:5173"];
+            if (!string.IsNullOrWhiteSpace(origin)
+                && allowedOrigins.Any(o => string.Equals(o.TrimEnd('/'), origin.TrimEnd('/'), StringComparison.OrdinalIgnoreCase)))
+            {
+                ctx.Response.Headers.Add("Access-Control-Allow-Origin", origin);
+                ctx.Response.Headers.Add("Vary", "Origin");
+                ctx.Response.Headers.Add("Access-Control-Allow-Headers", "Content-Type, X-Agent-Key, Authorization");
+                ctx.Response.Headers.Add("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+            }
 
             if (ctx.Request.HttpMethod == "OPTIONS")
             {
@@ -79,16 +88,24 @@ public sealed class HardwareAgentHost(
                 && path is not "" and not "/health")
             {
                 var provided = ctx.Request.Headers["X-Agent-Key"]
-                               ?? ctx.Request.Headers["Authorization"]?.Replace("Bearer ", "", StringComparison.OrdinalIgnoreCase);
-                if (!string.Equals(provided, configuredKey, StringComparison.Ordinal))
+                               ?? ctx.Request.Headers["Authorization"]?.Replace("Bearer ", "", StringComparison.OrdinalIgnoreCase)
+                               ?? "";
+                var a = Encoding.UTF8.GetBytes(provided);
+                var b = Encoding.UTF8.GetBytes(configuredKey);
+                if (a.Length != b.Length || !CryptographicOperations.FixedTimeEquals(a, b))
                 {
                     await WriteJson(ctx, 401, new { status = "unauthorized", message = "Invalid or missing X-Agent-Key" });
                     return;
                 }
             }
 
-            using var reader = new StreamReader(ctx.Request.InputStream, ctx.Request.ContentEncoding);
-            var raw = await reader.ReadToEndAsync();
+            const int MaxAgentBodyBytes = 1024 * 1024;
+            if (ctx.Request.ContentLength64 > MaxAgentBodyBytes)
+            {
+                await WriteJson(ctx, 413, new { status = "too_large", message = "Request body too large" });
+                return;
+            }
+            var raw = await ReadBoundedAsync(ctx.Request.InputStream, ctx.Request.ContentEncoding ?? Encoding.UTF8, MaxAgentBodyBytes);
 
             object body;
             int status = 200;
@@ -214,6 +231,22 @@ public sealed class HardwareAgentHost(
             try { await WriteJson(ctx, 500, new { status = "error", message = ex.Message }); }
             catch { /* ignore */ }
         }
+    }
+
+    private static async Task<string> ReadBoundedAsync(Stream stream, Encoding encoding, int maxBytes)
+    {
+        using var ms = new MemoryStream();
+        var buf = new byte[8192];
+        var total = 0;
+        int n;
+        while ((n = await stream.ReadAsync(buf)) > 0)
+        {
+            total += n;
+            if (total > maxBytes)
+                throw new InvalidOperationException("Request body too large");
+            ms.Write(buf, 0, n);
+        }
+        return encoding.GetString(ms.ToArray());
     }
 
     private static string ExtractText(string raw)

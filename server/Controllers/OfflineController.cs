@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -21,8 +22,18 @@ public class OfflineController(OfflineQueueService queue) : ControllerBase
         if (string.IsNullOrWhiteSpace(request.ClientKey))
             return BadRequest(new { message = "ClientKey обов'язковий (ідемпотентність)" });
 
-        var json = JsonSerializer.Serialize(request.Document);
-        return Ok(await queue.EnqueueAsync(request.ClientKey, json));
+        var doc = request.Document;
+        var canPostAny = User.HasPermission(Permissions.DocumentsPost);
+        if (!canPostAny && doc.Type is not (DocumentType.Sale or DocumentType.CustomerReturn))
+            return Forbid();
+        if (doc.SkipFiscal && !canPostAny && !User.HasPermission(Permissions.SettingsManage))
+            doc = doc with { SkipFiscal = false };
+
+        var uidClaim = User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub");
+        Guid? uid = Guid.TryParse(uidClaim, out var parsed) ? parsed : null;
+
+        var json = JsonSerializer.Serialize(doc);
+        return Ok(await queue.EnqueueAsync(request.ClientKey, json, uid));
     }
 
     [HttpPost("process")]

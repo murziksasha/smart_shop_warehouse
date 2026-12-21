@@ -88,12 +88,13 @@ public class Wave49Controller(AppDbContext db) : ControllerBase
             .ToListAsync();
 
         var pids = products.Select(p => p.Id).ToList();
-        var bals = await db.StockBalances.AsNoTracking()
+        var balRows = await db.StockBalances.AsNoTracking()
             .Where(b => pids.Contains(b.ProductId))
-            .GroupBy(b => b.ProductId)
-            .Select(g => new { ProductId = g.Key, Available = g.Sum(x => x.Quantity - x.ReservedQuantity) })
+            .Select(b => new { b.ProductId, b.Quantity, b.ReservedQuantity })
             .ToListAsync();
-        var balMap = bals.ToDictionary(x => x.ProductId, x => x.Available);
+        var balMap = balRows
+            .GroupBy(b => b.ProductId)
+            .ToDictionary(g => g.Key, g => g.Sum(x => x.Quantity - x.ReservedQuantity));
 
         var productHits = products.Select(p => (object)new
         {
@@ -138,6 +139,10 @@ public class Wave49Controller(AppDbContext db) : ControllerBase
     [RequirePermission(Permissions.PosUse)]
     public async Task<ActionResult> GetShiftNote(Guid id)
     {
+        var shift = await db.CashShifts.AsNoTracking().FirstOrDefaultAsync(s => s.Id == id);
+        if (shift is null) return NotFound(new { message = "Зміну не знайдено" });
+        if (!await User.CanAccessCenterAsync(db, UserId(), shift.AccountingCenterId, Permissions.ReportsView))
+            return Forbid();
         var key = NoteKey(id);
         var row = await db.AppSettings.AsNoTracking().FirstOrDefaultAsync(s => s.Key == key);
         return Ok(new { shiftId = id, note = row?.Value ?? "" });
@@ -149,6 +154,8 @@ public class Wave49Controller(AppDbContext db) : ControllerBase
     {
         var shift = await db.CashShifts.AsNoTracking().FirstOrDefaultAsync(s => s.Id == id);
         if (shift is null) return NotFound(new { message = "Зміну не знайдено" });
+        if (!await User.CanMutateShiftAsync(db, UserId(), shift, Permissions.ReportsView))
+            return Forbid();
 
         var key = NoteKey(id);
         var note = (body.Note ?? "").Trim();
@@ -182,10 +189,13 @@ public class Wave49Controller(AppDbContext db) : ControllerBase
         var f = DateTime.UtcNow.Date;
         var t = f.AddDays(1);
 
-        var sales = await db.Documents.AsNoTracking()
+        var saleLines = await db.Documents.AsNoTracking()
             .Where(d => d.Type == DocumentType.Sale && d.Status == DocumentStatus.Posted
                         && d.PostedAt >= f && d.PostedAt < t)
             .SelectMany(d => d.Lines)
+            .Select(l => new { l.ProductId, l.Quantity, l.Amount })
+            .ToListAsync();
+        var sales = saleLines
             .GroupBy(l => l.ProductId)
             .Select(g => new
             {
@@ -195,7 +205,7 @@ public class Wave49Controller(AppDbContext db) : ControllerBase
             })
             .OrderByDescending(x => x.Amount)
             .Take(take)
-            .ToListAsync();
+            .ToList();
 
         var ids = sales.Select(s => s.ProductId).ToList();
         var names = await db.Products.AsNoTracking()

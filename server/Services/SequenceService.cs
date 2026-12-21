@@ -84,15 +84,31 @@ public class SequenceService(AppDbContext db)
             _ => "ДОК"
         };
 
-        var counter = await db.SequenceCounters.FirstOrDefaultAsync(x => x.Name == key);
-        if (counter is null)
+        var affected = await db.SequenceCounters
+            .Where(x => x.Name == key)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.Value, x => x.Value + 1));
+
+        if (affected == 0)
         {
-            counter = new SequenceCounter { Name = key, Value = 0 };
-            db.SequenceCounters.Add(counter);
+            db.SequenceCounters.Add(new SequenceCounter { Name = key, Value = 1 });
+            try
+            {
+                await db.SaveChangesAsync();
+                return $"{prefix}-{1:D6}";
+            }
+            catch (DbUpdateException)
+            {
+                db.ChangeTracker.Clear();
+                await db.SequenceCounters
+                    .Where(x => x.Name == key)
+                    .ExecuteUpdateAsync(s => s.SetProperty(x => x.Value, x => x.Value + 1));
+            }
         }
 
-        counter.Value++;
-        await db.SaveChangesAsync();
-        return $"{prefix}-{counter.Value:D6}";
+        var nextVal = await db.SequenceCounters.AsNoTracking()
+            .Where(x => x.Name == key)
+            .Select(x => x.Value)
+            .FirstAsync();
+        return $"{prefix}-{nextVal:D6}";
     }
 }

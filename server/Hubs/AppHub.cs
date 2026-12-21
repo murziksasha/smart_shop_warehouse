@@ -1,5 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
+using SoftForTorg.Server.Auth;
+using SoftForTorg.Shared;
 
 namespace SoftForTorg.Server.Hubs;
 
@@ -8,23 +10,41 @@ public class AppHub : Hub
 {
     public const string Route = "/hubs/app";
 
+    private bool CanSubscribeStock() =>
+        Context.User is { } u && (u.HasPermission(Permissions.WarehouseView)
+                                   || u.HasPermission(Permissions.ProductsView)
+                                   || u.HasPermission(Permissions.DocumentsView)
+                                   || u.HasPermission(Permissions.PosUse));
+
     public Task JoinWarehouse(string warehouseId) =>
-        Groups.AddToGroupAsync(Context.ConnectionId, $"wh:{warehouseId}");
+        CanSubscribeStock()
+            ? Groups.AddToGroupAsync(Context.ConnectionId, $"wh:{warehouseId}")
+            : Task.CompletedTask;
 
     public Task LeaveWarehouse(string warehouseId) =>
         Groups.RemoveFromGroupAsync(Context.ConnectionId, $"wh:{warehouseId}");
 
     /// <summary>Subscribe to all warehouse stock events (warehouse list / multi-store).</summary>
     public Task JoinStockBroadcast() =>
-        Groups.AddToGroupAsync(Context.ConnectionId, "stock:all");
+        CanSubscribeStock()
+            ? Groups.AddToGroupAsync(Context.ConnectionId, "stock:all")
+            : Task.CompletedTask;
 
     public Task LeaveStockBroadcast() =>
         Groups.RemoveFromGroupAsync(Context.ConnectionId, "stock:all");
 
     public override async Task OnConnectedAsync()
     {
-        // Every authenticated client receives global stock broadcast by default.
-        await Groups.AddToGroupAsync(Context.ConnectionId, "stock:all");
+        var u = Context.User;
+        if (u is not null)
+        {
+            if (CanSubscribeStock())
+                await Groups.AddToGroupAsync(Context.ConnectionId, "stock:all");
+            if (u.HasPermission(Permissions.DocumentsView) || u.HasPermission(Permissions.PosUse))
+                await Groups.AddToGroupAsync(Context.ConnectionId, "docs:events");
+            if (u.HasPermission(Permissions.ProductsView) || u.HasPermission(Permissions.PosUse))
+                await Groups.AddToGroupAsync(Context.ConnectionId, "products:events");
+        }
         await base.OnConnectedAsync();
     }
 }
@@ -74,7 +94,7 @@ public class SignalRRealtimeNotifier(IHubContext<AppHub> hub) : IRealtimeNotifie
     }
 
     public Task NotifyDocumentAsync(string action, Guid documentId, string number, int status) =>
-        hub.Clients.All.SendAsync("documentEvent", new
+        hub.Clients.Group("docs:events").SendAsync("documentEvent", new
         {
             action,
             documentId,
@@ -84,7 +104,7 @@ public class SignalRRealtimeNotifier(IHubContext<AppHub> hub) : IRealtimeNotifie
         });
 
     public Task NotifyProductChangedAsync(Guid productId, string action) =>
-        hub.Clients.All.SendAsync("productChanged", new
+        hub.Clients.Group("products:events").SendAsync("productChanged", new
         {
             productId,
             action,
@@ -92,5 +112,5 @@ public class SignalRRealtimeNotifier(IHubContext<AppHub> hub) : IRealtimeNotifie
         });
 
     public Task NotifyToastAsync(string title, string body, string? link = null) =>
-        hub.Clients.All.SendAsync("toast", new { title, body, link, at = DateTime.UtcNow });
+        hub.Clients.Group("stock:all").SendAsync("toast", new { title, body, link, at = DateTime.UtcNow });
 }

@@ -150,12 +150,12 @@ body.pos-fullscreen .pos-scan input {
 }
 
 .pos-fiscal-mock {
-  color: #fbbf24;
+  color: var(--status-warn-fg);
   border-color: rgba(245, 158, 11, 0.45);
 }
 
 .pos-fiscal-live {
-  color: #4ade80;
+  color: var(--status-ok-fg);
   border-color: rgba(34, 197, 94, 0.45);
 }
 
@@ -165,7 +165,7 @@ body.pos-fullscreen .pos-scan input {
 }
 
 .pos-fiscal-err {
-  color: #f87171 !important;
+  color: var(--status-err-fg) !important;
   border-color: rgba(239, 68, 68, 0.5) !important;
 }
 
@@ -328,7 +328,7 @@ body.pos-fullscreen .pos-scan input {
 .pos-msg {
   background: rgba(59, 130, 246, 0.12);
   border: 1px solid rgba(59, 130, 246, 0.3);
-  color: #93c5fd;
+  color: var(--status-info-fg);
   padding: 0.5rem 0.75rem;
   border-radius: 8px;
 }
@@ -349,7 +349,7 @@ body.pos-fullscreen .pos-scan input {
   background: rgba(0, 0, 0, 0.55);
   display: grid;
   place-items: center;
-  z-index: 50;
+  z-index: var(--z-modal, 200);
   padding: 1rem;
 }
 

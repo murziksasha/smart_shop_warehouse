@@ -41,7 +41,7 @@ test.describe('Health / API smoke', () => {
     expect(res.ok()).toBeTruthy()
     const json = await res.json()
     expect(json.wave).toBeGreaterThanOrEqual(33)
-    expect(String(json.version)).toMatch(/3\./)
+    expect(String(json.version)).toMatch(/5\./)
     expect(json.features).toEqual(
       expect.arrayContaining([
         'signalr',

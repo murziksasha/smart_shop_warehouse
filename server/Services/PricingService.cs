@@ -24,8 +24,8 @@ public class PricingService(AppDbContext db)
                 .Where(t => quantity >= t.MinQuantity)
                 .OrderByDescending(t => t.MinQuantity)
                 .FirstOrDefault();
-            if (tier is not null) return tier.Price;
-            if (product.WholesalePrice.HasValue) return product.WholesalePrice.Value;
+            if (tier is not null) return Math.Round(tier.Price, 2, MidpointRounding.AwayFromZero);
+            if (product.WholesalePrice.HasValue) return Math.Round(product.WholesalePrice.Value, 2, MidpointRounding.AwayFromZero);
         }
 
         // Акції %
@@ -39,16 +39,18 @@ public class PricingService(AppDbContext db)
                         && (p.MinQuantity == null || quantity >= p.MinQuantity))
             .ToListAsync();
 
-        var price = product.RetailPrice;
+        var basePrice = product.RetailPrice;
+        var price = basePrice;
         foreach (var promo in promos)
         {
-            price = promo.Kind switch
+            var candidate = promo.Kind switch
             {
-                Shared.PromoKind.PercentOff => price * (1 - promo.Value / 100m),
-                Shared.PromoKind.FixedOff => Math.Max(0, price - promo.Value),
+                Shared.PromoKind.PercentOff => basePrice * (1 - Math.Clamp(promo.Value, 0m, 100m) / 100m),
+                Shared.PromoKind.FixedOff => Math.Max(0, basePrice - promo.Value),
                 Shared.PromoKind.QtyPrice => promo.Value,
-                _ => price
+                _ => basePrice
             };
+            if (candidate < price) price = candidate;
         }
 
         return Math.Round(price, 2, MidpointRounding.AwayFromZero);

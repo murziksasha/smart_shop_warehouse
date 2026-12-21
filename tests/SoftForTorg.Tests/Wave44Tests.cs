@@ -33,7 +33,7 @@ public class Wave44Tests
         var day = DateTime.Now.ToString("yyyyMMdd");
         var prefix = $"day-{day}";
         Assert.StartsWith("day-", prefix);
-        Assert.Equal(4 + 1 + 8, prefix.Length);
+        Assert.Equal(4 + 8, prefix.Length);
     }
 
     [Fact]

@@ -16,8 +16,11 @@ public class AuthController(AuthService auth, LoginRateLimiter rateLimiter) : Co
         if (request is null || string.IsNullOrWhiteSpace(request.Login))
             return BadRequest(new { message = "Логін обов'язковий" });
 
-        var clientKey = $"{HttpContext.Connection.RemoteIpAddress}|{request.Login.Trim()}";
+        var ip = HttpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        var clientKey = $"{ip}|{request.Login.Trim()}";
+        var ipKey = $"{ip}|*";
         var (allowed, retryAfter) = rateLimiter.Check(clientKey);
+        if (allowed) (allowed, retryAfter) = rateLimiter.Check(ipKey);
         if (!allowed)
         {
             Response.Headers.RetryAfter = retryAfter?.ToString() ?? "900";
@@ -32,6 +35,7 @@ public class AuthController(AuthService auth, LoginRateLimiter rateLimiter) : Co
         if (result is null)
         {
             rateLimiter.RecordFailure(clientKey);
+            rateLimiter.RecordFailure(ipKey);
             return Unauthorized(new { message = "Невірний логін, пароль або код 2FA" });
         }
 
@@ -42,6 +46,7 @@ public class AuthController(AuthService auth, LoginRateLimiter rateLimiter) : Co
         }
 
         rateLimiter.Reset(clientKey);
+        rateLimiter.Reset(ipKey);
         return Ok(result);
     }
 

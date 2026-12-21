@@ -93,7 +93,7 @@ public static class TotpService
         foreach (var c in input)
         {
             var val = alphabet.IndexOf(c);
-            if (val < 0) throw new FormatException("Invalid base32");
+            if (val < 0) throw new FormatException("Невірний формат base32");
             buffer = (buffer << 5) | val;
             bitsLeft += 5;
             if (bitsLeft >= 8)

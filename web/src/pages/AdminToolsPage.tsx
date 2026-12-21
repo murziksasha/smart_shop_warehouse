@@ -64,9 +64,11 @@ export function AdminToolsPage() {
     const data = await api('/api/sync/catalog/export')
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
     const a = document.createElement('a')
-    a.href = URL.createObjectURL(blob)
+    const url = URL.createObjectURL(blob)
+    a.href = url
     a.download = `catalog-${Date.now()}.json`
     a.click()
+    URL.revokeObjectURL(url)
     setMsg('Каталог експортовано')
   }
 
@@ -195,9 +197,11 @@ export function AdminToolsPage() {
                   type: 'application/json',
                 })
                 const a = document.createElement('a')
-                a.href = URL.createObjectURL(blob)
+                const url = URL.createObjectURL(blob)
+                a.href = url
                 a.download = `sft-telemetry-${Date.now()}.json`
                 a.click()
+                URL.revokeObjectURL(url)
               }}
             >
               Export JSON
@@ -286,9 +290,11 @@ export function AdminToolsPage() {
                 const data = await api(`/api/sync/stock/export?warehouseId=${wh}`)
                 const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
                 const a = document.createElement('a')
-                a.href = URL.createObjectURL(blob)
+                const url = URL.createObjectURL(blob)
+                a.href = url
                 a.download = `stock-${Date.now()}.json`
                 a.click()
+                URL.revokeObjectURL(url)
                 setMsg('Залишки експортовано')
               }}
             >

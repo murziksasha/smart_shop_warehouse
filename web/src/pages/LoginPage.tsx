@@ -23,10 +23,13 @@ export function LoginPage() {
   const [busy, setBusy] = useState(false)
   const [showPassword, setShowPassword] = useState(false)
 
+  const hasExplicitNext = Boolean(params.get('next'))
   const nextRaw = params.get('next') || '/'
   const next = nextRaw.startsWith('/') && !nextRaw.startsWith('//') ? nextRaw : '/'
+  const effectiveNext = (u?: { roleCode?: string } | null) =>
+    !hasExplicitNext && u?.roleCode === 'cashier' ? '/pos' : next
 
-  if (user) return <Navigate to={next} replace />
+  if (user) return <Navigate to={effectiveNext(user)} replace />
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault()
@@ -42,7 +45,8 @@ export function LoginPage() {
     setBusy(true)
     try {
       await login(loginName.trim(), password, need2fa ? totpCode.trim() : undefined)
-      navigate(next)
+      const current = useAuth.getState().user
+      navigate(effectiveNext(current))
     } catch (err) {
       if (err instanceof TwoFactorRequiredError) {
         setNeed2fa(true)

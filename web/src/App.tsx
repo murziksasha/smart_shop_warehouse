@@ -140,7 +140,7 @@ export default function App() {
         <Route path="crm" element={<R perm="partners.view" el={<CrmPage />} />} />
         <Route path="marketing" element={<R perm="partners.edit" el={<MarketingPage />} />} />
         <Route path="locations" element={<R perm="warehouse.view" el={<LocationsPage />} />} />
-        <Route path="serials" element={<R perm="products.edit" el={<SerialsPage />} />} />
+        <Route path="serials" element={<R perm={['products.view', 'products.edit']} el={<SerialsPage />} />} />
         <Route path="repairs" element={<R perm="service.manage" el={<RepairsPage />} />} />
         <Route path="production" element={<R perm="production.manage" el={<ProductionPage />} />} />
         <Route path="shipping" element={<R perm="integrations.manage" el={<ShippingPage />} />} />
@@ -157,10 +157,10 @@ export default function App() {
         <Route path="reports-ext" element={<R perm="reports.view" el={<ExtendedReportsPage />} />} />
         <Route path="documents" element={<R perm="documents.view" el={<DocumentsPage />} />} />
         <Route path="reports" element={<R perm="reports.view" el={<ReportsPage />} />} />
-        <Route path="settings" element={<R perm="settings.manage" el={<SettingsPage />} />} />
+        <Route path="settings" element={<R perm={['settings.manage', 'users.manage', 'backup.manage', 'integrations.manage']} el={<SettingsPage />} />} />
         <Route path="admin" element={<R perm="settings.manage" el={<AdminToolsPage />} />} />
         <Route path="finance" element={<R perm="finance.view" el={<FinancePage />} />} />
-        <Route path="audit" element={<R perm="settings.manage" el={<AuditPage />} />} />
+        <Route path="audit" element={<R perm={['settings.manage', 'users.manage']} el={<AuditPage />} />} />
         <Route path="inbox" element={<R el={<InboxPage />} />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

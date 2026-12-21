@@ -464,7 +464,17 @@ export function WarehousePage() {
         }
         breadcrumbs={[{ label: 'Огляд', to: '/' }, { label: 'Склад' }]}
       />
-      {error && <ErrorPanel message={error} onRetry={() => void loadStock()} />}
+      {error && (
+        <ErrorPanel
+          message={error}
+          onRetry={() => {
+            if (tab === 'stock') void loadStock()
+            else if (tab === 'movements') void loadMoves()
+            else if (tab === 'low') void loadLow()
+            else void loadCompare()
+          }}
+        />
+      )}
       {liveFlash && (
         <div className="card live-stock-banner" data-testid="live-stock-banner" style={{ marginBottom: '0.75rem' }}>
           <strong>Live:</strong> {liveFlash}
@@ -490,9 +500,11 @@ export function WarehousePage() {
           <div className="card">
             <div className="muted">Дії</div>
             <div className="toolbar" style={{ margin: 0 }}>
-              <Link className="btn btn-ghost" to="/receipts">
-                Прихід
-              </Link>
+              {canEditLimits && (
+                <Link className="btn btn-ghost" to="/receipts">
+                  Прихід
+                </Link>
+              )}
               <Link className="btn btn-ghost" to="/stock-limits">
                 Ліміти
               </Link>
@@ -620,15 +632,17 @@ export function WarehousePage() {
             <button className="btn btn-ghost" type="button" onClick={() => void loadLow()} disabled={loading}>
               Оновити
             </button>
-            <button
-              className="btn btn-primary"
-              type="button"
-              data-testid="warehouse-order-from-low"
-              disabled={ordering || !warehouseId}
-              onClick={() => void orderFromLow()}
-            >
-              {ordering ? '…' : 'Замовити постачальнику'}
-            </button>
+            {canEditLimits && (
+              <button
+                className="btn btn-primary"
+                type="button"
+                data-testid="warehouse-order-from-low"
+                disabled={ordering || !warehouseId}
+                onClick={() => void orderFromLow()}
+              >
+                {ordering ? '…' : 'Замовити постачальнику'}
+              </button>
+            )}
           </>
         )}
         {tab === 'compare' && (
@@ -743,7 +757,7 @@ export function WarehousePage() {
                       </td>
                     ))}
                     <td>
-                      {row.cells.length >= 2 && (
+                      {row.cells.length >= 2 && canEditLimits && (
                         <button
                           type="button"
                           className="btn btn-ghost"

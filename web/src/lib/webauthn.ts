@@ -27,7 +27,7 @@ export function toCreationOptions(options: any): PublicKeyCredentialCreationOpti
       name: o.user.name,
       displayName: o.user.displayName,
     },
-    pubKeyCredParams: o.pubKeyCredParams || o.pubKeyCredParams,
+    pubKeyCredParams: o.pubKeyCredParams,
     timeout: o.timeout,
     attestation: o.attestation,
     authenticatorSelection: o.authenticatorSelection,

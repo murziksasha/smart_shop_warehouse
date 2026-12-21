@@ -350,6 +350,55 @@ export function DocumentsPage() {
         }
       />
 
+      <div className="toolbar" style={{ marginBottom: '0.75rem' }}>
+        <span className="muted" style={{ fontSize: '0.85rem' }}>
+          Обрано: {selected.size}
+        </span>
+        {canPost && (
+          <>
+            <button
+              type="button"
+              className="btn btn-success"
+              data-testid="documents-bulk-post"
+              disabled={!selected.size}
+              onClick={() => void bulkPost()}
+            >
+              Провести обрані
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              data-testid="documents-bulk-cancel"
+              disabled={!selected.size}
+              onClick={() => void bulkCancel()}
+            >
+              Скасувати обрані
+            </button>
+          </>
+        )}
+        <button
+          type="button"
+          className="btn btn-ghost"
+          data-testid="documents-bulk-print"
+          disabled={!selected.size}
+          onClick={async () => {
+            const ids = [...selected].slice(0, 20)
+            if (!ids.length) return
+            try {
+              const res = await api<{ printed: number; failed: number }>('/api/print/receipts/bulk', {
+                method: 'POST',
+                body: JSON.stringify({ documentIds: ids }),
+              })
+              toast.success(`Друк: ${res.printed}`, res.failed ? `Помилок: ${res.failed}` : undefined)
+            } catch (e) {
+              toast.error(e instanceof Error ? e.message : 'Помилка друку')
+            }
+          }}
+        >
+          Друк обраних
+        </button>
+      </div>
+
       <DataTable
         rows={items}
         rowKey={(d) => d.id}
@@ -365,53 +414,6 @@ export function DocumentsPage() {
         onServerPageChange={setPage}
         selectedKeys={selected}
         onSelectedKeysChange={setSelected}
-        bulkActions={
-          <>
-            {canPost && (
-              <>
-                <button
-                  type="button"
-                  className="btn btn-success"
-                  data-testid="documents-bulk-post"
-                  disabled={!selected.size}
-                  onClick={() => void bulkPost()}
-                >
-                  Провести обрані
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  data-testid="documents-bulk-cancel"
-                  disabled={!selected.size}
-                  onClick={() => void bulkCancel()}
-                >
-                  Скасувати обрані
-                </button>
-              </>
-            )}
-            <button
-              type="button"
-              className="btn btn-ghost"
-              data-testid="documents-bulk-print"
-              disabled={!selected.size}
-              onClick={async () => {
-                const ids = [...selected].slice(0, 20)
-                if (!ids.length) return
-                try {
-                  const res = await api<{ printed: number; failed: number }>('/api/print/receipts/bulk', {
-                    method: 'POST',
-                    body: JSON.stringify({ documentIds: ids }),
-                  })
-                  toast.success(`Друк: ${res.printed}`, res.failed ? `Помилок: ${res.failed}` : undefined)
-                } catch (e) {
-                  toast.error(e instanceof Error ? e.message : 'Помилка друку')
-                }
-              }}
-            >
-              Друк обраних
-            </button>
-          </>
-        }
       />
 
       {(detail || detailLoading) && (

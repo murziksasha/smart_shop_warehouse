@@ -113,10 +113,11 @@ public class HeldReceiptService(AppDbContext db)
 
 // ─── Wave 16: cash book + settlements + distribution ───
 
-public class CashBookService(AppDbContext db, AuditService audit)
+public class CashBookService(AppDbContext db, AuditService audit, PeriodService? periods = null)
 {
     public async Task<CashBookEntry> AddAsync(Guid centerId, string kind, decimal amount, string description, Guid userId, Guid? docId = null)
     {
+        if (periods is not null) await periods.EnsureNotClosedAsync(DateTime.UtcNow);
         kind = kind.ToLowerInvariant() switch
         {
             "out" or "expense" or "витрата" => "out",
@@ -154,10 +155,11 @@ public class CashBookService(AppDbContext db, AuditService audit)
     }
 }
 
-public class SettlementService(AppDbContext db, AuditService audit)
+public class SettlementService(AppDbContext db, AuditService audit, PeriodService? periods = null)
 {
     public async Task<PartnerSettlement> CreateAsync(Guid partnerId, decimal amount, string kind, string? comment, Guid userId, Guid? docId = null)
     {
+        if (periods is not null) await periods.EnsureNotClosedAsync(DateTime.UtcNow);
         if (amount <= 0) throw new InvalidOperationException("Сума > 0");
         kind = kind.Contains("supplier", StringComparison.OrdinalIgnoreCase) || kind == "to_supplier"
             ? "to_supplier"

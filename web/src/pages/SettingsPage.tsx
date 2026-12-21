@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { api, downloadAuthed } from '../api/client'
+import { useAuth } from '../store/auth'
 import { useToast } from '../store/toast'
 import { PageHeader } from '../components/PageHeader'
 import { useBrand } from '../store/brand'
@@ -31,6 +32,7 @@ type Role = { id: string; code: string; name: string }
 type Audit = { id: string; action: string; entityType: string; entityId?: string; details?: string; createdAt: string }
 
 export function SettingsPage() {
+  const { hasPermission } = useAuth()
   const toast = useToast()
   const brand = useBrand()
   const [tab, setTab] = useState<
@@ -74,23 +76,29 @@ export function SettingsPage() {
       } catch {
         setAgent('не запущено (порт 5088)')
       }
-      setBackups(await api('/api/backup'))
-      setUsers(await api('/api/users'))
-      setRoles(await api('/api/users/roles'))
-      try {
-        setRoleTemplates(await api('/api/users/role-templates'))
-      } catch {
-        /* older server */
+      if (hasPermission('backup.manage')) {
+        await api<Backup[]>('/api/backup').then(setBackups).catch(() => {})
+        await api<Record<string, string>>('/api/backup/auto').then(setAutoBackup).catch(() => {})
       }
-      setAudit(await api('/api/audit?take=100'))
-      setPrro(await api('/api/prro/settings'))
-      setOffline(await api('/api/offline/queue'))
-      try {
-        setSys(await api('/api/system/status'))
-        setAutoBackup(await api('/api/backup/auto'))
-        setIntegrations(await api('/api/integrations/settings'))
-      } catch {
-        /* older perms */
+      if (hasPermission('users.manage')) {
+        await api<UserRow[]>('/api/users').then(setUsers).catch(() => {})
+        await api<Role[]>('/api/users/roles').then(setRoles).catch(() => {})
+        await api<RoleTemplate[]>('/api/users/role-templates').then(setRoleTemplates).catch(() => {})
+      }
+      if (hasPermission(['settings.manage', 'users.manage'])) {
+        await api<Audit[]>('/api/audit?take=100').then(setAudit).catch(() => {})
+      }
+      if (hasPermission(['settings.manage', 'fiscal.use', 'pos.use'])) {
+        await api<any>('/api/prro/settings').then(setPrro).catch(() => {})
+      }
+      if (hasPermission(['settings.manage', 'pos.use'])) {
+        await api<any[]>('/api/offline/queue').then(setOffline).catch(() => {})
+      }
+      if (hasPermission('settings.manage')) {
+        await api<any>('/api/system/status').then(setSys).catch(() => {})
+      }
+      if (hasPermission(['integrations.manage', 'settings.manage'])) {
+        await api<any>('/api/integrations/settings').then(setIntegrations).catch(() => {})
       }
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Помилка')
@@ -589,7 +597,7 @@ export function SettingsPage() {
                 }
               }}
             >
-              Smoke self-check
+              Перевірка системи (smoke)
             </button>
             {smoke && (
               <pre style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
@@ -616,7 +624,7 @@ export function SettingsPage() {
           </div>
           <div className="card">
             <h3 style={{ marginTop: 0 }}>Мова / версія</h3>
-            <p>Українська · SoftForTorg v3.0 (хвиля 20 · UX)</p>
+            <p>Українська · SoftForTorg v5.7 (хвиля 53)</p>
           </div>
         </div>
       )}

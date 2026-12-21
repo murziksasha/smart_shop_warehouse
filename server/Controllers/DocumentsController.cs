@@ -44,6 +44,13 @@ public class DocumentsController(DocumentService documents) : ControllerBase
     [RequirePermission(Permissions.DocumentsPost, Permissions.PosUse)]
     public async Task<ActionResult<DocumentDto>> Create([FromBody] CreateDocumentRequest request)
     {
+        var canPostAny = User.HasPermission(Permissions.DocumentsPost);
+        if (!canPostAny && request.Type is not (DocumentType.Sale or DocumentType.CustomerReturn))
+            return Forbid();
+
+        if (request.SkipFiscal && !canPostAny && !User.HasPermission(Permissions.SettingsManage))
+            request = request with { SkipFiscal = false };
+
         try
         {
             return Ok(await documents.CreateAsync(request, GetUserId()));
@@ -58,6 +65,14 @@ public class DocumentsController(DocumentService documents) : ControllerBase
     [RequirePermission(Permissions.DocumentsPost, Permissions.PosUse)]
     public async Task<ActionResult<DocumentDto>> Post(Guid id)
     {
+        if (!User.HasPermission(Permissions.DocumentsPost))
+        {
+            var existing = await documents.GetAsync(id);
+            if (existing is null) return NotFound();
+            if (existing.Type is not (DocumentType.Sale or DocumentType.CustomerReturn))
+                return Forbid();
+        }
+
         try
         {
             var doc = await documents.PostAsync(id, GetUserId());

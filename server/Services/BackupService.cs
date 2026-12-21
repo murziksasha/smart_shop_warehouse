@@ -67,13 +67,16 @@ public class BackupService(IConfiguration config, ILogger<BackupService> log)
     }
 
     /// <summary>Перевірка, що файл — валідний SQLite SoftForTorg.</summary>
-    private static string? SanitizeFileName(string? fileName)
+    public static string? SanitizeFileName(string? fileName)
     {
         if (string.IsNullOrWhiteSpace(fileName)) return null;
+        var trimmed = fileName.Trim();
+        if (trimmed.Contains("..", StringComparison.Ordinal)) return null;
         // Only basename; reject path segments and traversal
-        var name = Path.GetFileName(fileName.Trim());
+        var name = Path.GetFileName(trimmed);
         if (string.IsNullOrWhiteSpace(name)
             || name is "." or ".."
+            || name.Contains(';')
             || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
             || !name.EndsWith(".db", StringComparison.OrdinalIgnoreCase))
             return null;
@@ -102,7 +105,12 @@ public class BackupService(IConfiguration config, ILogger<BackupService> log)
             return (false, "Файл не знайдено");
         try
         {
-            await using var conn = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={path}");
+            var cs = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+            {
+                DataSource = path,
+                Mode = Microsoft.Data.Sqlite.SqliteOpenMode.ReadOnly
+            }.ToString();
+            await using var conn = new Microsoft.Data.Sqlite.SqliteConnection(cs);
             await conn.OpenAsync();
             await using var cmd = conn.CreateCommand();
             cmd.CommandText = "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('Users','Products','Documents')";
@@ -157,6 +165,7 @@ public class BackupService(IConfiguration config, ILogger<BackupService> log)
             log.LogWarning(ex, "Could not create pre-restore snapshot");
         }
 
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
         await using (var input = File.OpenRead(src))
         await using (var output = File.Create(dest))
             await input.CopyToAsync(output);
@@ -168,6 +177,7 @@ public class BackupService(IConfiguration config, ILogger<BackupService> log)
             if (File.Exists(side)) File.Copy(side, destSide, true);
             else if (File.Exists(destSide)) File.Delete(destSide);
         }
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
 
         log.LogWarning("Database restored from {File}. Restart recommended.", safe);
     }

@@ -95,6 +95,7 @@ public class Wave39Controller(
     [RequirePermission(Permissions.ProductsEdit)]
     public async Task<ActionResult> ImportPriceList(
         [FromBody] List<PriceListRowDto> rows,
+        [FromServices] PriceHistoryService priceHistory,
         [FromQuery] bool dryRun = true)
     {
         if (rows is null || rows.Count == 0)
@@ -141,8 +142,12 @@ public class Wave39Controller(
                 continue;
             }
 
+            var oldP = p.PurchasePrice;
+            var oldR = p.RetailPrice;
+            var oldW = p.WholesalePrice;
             p.RetailPrice = row.RetailPrice;
             p.UpdatedAt = DateTime.UtcNow;
+            priceHistory.Track(p, oldP, oldR, oldW, "import", UserId());
             updated++;
         }
 
@@ -291,12 +296,12 @@ public class Wave39Controller(
                 {
                     Name = name,
                     Kind = kind,
-                    Phone = Empty(row.Phone),
-                    Email = Empty(row.Email),
-                    DiscountCardCode = Empty(row.DiscountCardCode),
+                    Phone = TrimOrNull(row.Phone),
+                    Email = TrimOrNull(row.Email),
+                    DiscountCardCode = TrimOrNull(row.DiscountCardCode),
                     DiscountPercent = row.DiscountPercent,
                     BonusBalance = row.BonusBalance,
-                    Address = Empty(row.Address)
+                    Address = TrimOrNull(row.Address)
                 });
                 created++;
             }
@@ -304,12 +309,12 @@ public class Wave39Controller(
             {
                 partner.Name = name;
                 partner.Kind = kind;
-                partner.Phone = Empty(row.Phone);
-                partner.Email = Empty(row.Email);
-                partner.DiscountCardCode = Empty(row.DiscountCardCode);
+                partner.Phone = TrimOrNull(row.Phone);
+                partner.Email = TrimOrNull(row.Email);
+                partner.DiscountCardCode = TrimOrNull(row.DiscountCardCode);
                 partner.DiscountPercent = row.DiscountPercent;
                 partner.BonusBalance = row.BonusBalance;
-                partner.Address = Empty(row.Address);
+                partner.Address = TrimOrNull(row.Address);
                 updated++;
             }
         }
@@ -324,7 +329,7 @@ public class Wave39Controller(
         return new { created, updated, skipped, dryRun, errors, preview = dryRun ? preview : null };
     }
 
-    static string? Empty(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
+    static string? TrimOrNull(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
 
     static List<List<string>> ParseCsvTable(string csv)
     {
@@ -385,12 +390,12 @@ public class Wave39Controller(
             list.Add(new PartnerImportRowDto(
                 name,
                 kind == 0 ? 1 : kind,
-                Empty(Get(cols, iPhone)),
-                Empty(Get(cols, iEmail)),
-                Empty(Get(cols, iCard)),
+                TrimOrNull(Get(cols, iPhone)),
+                TrimOrNull(Get(cols, iEmail)),
+                TrimOrNull(Get(cols, iCard)),
                 disc,
                 bonus,
-                Empty(Get(cols, iAddr)),
+                TrimOrNull(Get(cols, iAddr)),
                 r + 1
             ));
         }

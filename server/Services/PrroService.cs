@@ -46,7 +46,12 @@ public class MockPrroProvider : IPrroProvider
     }
 }
 
-public class PrroService(AppDbContext db, IEnumerable<IPrroProvider> providers, ILogger<PrroService> log, SecretProtector secrets)
+public class PrroService(
+    AppDbContext db,
+    IEnumerable<IPrroProvider> providers,
+    ILogger<PrroService> log,
+    SecretProtector secrets,
+    IServiceScopeFactory? scopeFactory = null)
 {
     public async Task<PrroSettings> GetSettingsAsync()
     {
@@ -106,7 +111,8 @@ public class PrroService(AppDbContext db, IEnumerable<IPrroProvider> providers, 
         ApiBaseUrl = s.ApiBaseUrl,
         LiveMode = s.LiveMode,
         CashierPin = secrets.Unprotect(s.CashierPin) ?? s.CashierPin,
-        CashierLogin = s.CashierLogin
+        CashierLogin = s.CashierLogin,
+        BlockSaleOnFiscalFail = s.BlockSaleOnFiscalFail
     };
 
     public async Task<FiscalReceipt?> TryFiscalizeAsync(Document doc, bool isReturn = false)
@@ -185,5 +191,32 @@ public class PrroService(AppDbContext db, IEnumerable<IPrroProvider> providers, 
             : fr.Error;
         throw new InvalidOperationException(
             $"{kind} скасовано: {err} Виправте пРРО (зміна/логін) і повторіть. Залишок не змінено.");
+    }
+
+    public async Task PersistFailedReceiptAfterRollbackAsync(FiscalReceipt? fr)
+    {
+        if (fr is null || fr.Status != FiscalStatus.Failed || scopeFactory is null) return;
+        try
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            var freshDb = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            if (!await freshDb.Documents.AnyAsync(d => d.Id == fr.DocumentId)) return;
+            freshDb.FiscalReceipts.Add(new FiscalReceipt
+            {
+                DocumentId = fr.DocumentId,
+                Status = fr.Status,
+                Provider = fr.Provider,
+                ExternalId = fr.ExternalId,
+                FiscalNumber = fr.FiscalNumber,
+                QrUrl = fr.QrUrl,
+                RawResponse = fr.RawResponse,
+                Error = fr.Error
+            });
+            await freshDb.SaveChangesAsync();
+        }
+        catch (Exception ex)
+        {
+            log.LogWarning(ex, "Could not persist failed fiscal receipt audit row for {DocId}", fr.DocumentId);
+        }
     }
 }

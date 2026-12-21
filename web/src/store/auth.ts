@@ -34,6 +34,8 @@ export function canAccess(perms: string[] | undefined, need?: string | string[],
   return needList.some((p) => perms.includes(p))
 }
 
+let loadMePromise: Promise<void> | null = null
+
 export const useAuth = create<AuthState>((set, get) => ({
   user: null,
   loading: true,
@@ -59,12 +61,12 @@ export const useAuth = create<AuthState>((set, get) => ({
     const must = !!(res.mustChangePassword || res.user.mustChangePassword)
     if (must) localStorage.setItem(MUST_CHANGE_KEY, '1')
     else localStorage.removeItem(MUST_CHANGE_KEY)
-    set({ user: res.user, mustChangePassword: must })
+    set({ user: res.user, loading: false, mustChangePassword: must })
   },
   logout() {
     setToken(null)
     localStorage.removeItem(MUST_CHANGE_KEY)
-    set({ user: null, mustChangePassword: false })
+    set({ user: null, loading: false, mustChangePassword: false })
   },
   clearMustChangePassword() {
     localStorage.removeItem(MUST_CHANGE_KEY)
@@ -74,23 +76,34 @@ export const useAuth = create<AuthState>((set, get) => ({
     const { user } = get()
     return canAccess(user?.permissions, need, user?.roleCode)
   },
-  async loadMe() {
+  loadMe() {
+    if (get().user && !get().loading) return Promise.resolve()
     if (!getToken()) {
       set({ user: null, loading: false, mustChangePassword: false })
-      return
+      return Promise.resolve()
     }
-    try {
-      const user = await api<User>('/api/auth/me')
-      const must = !!(user.mustChangePassword || readMustChange())
-      if (user.mustChangePassword) localStorage.setItem(MUST_CHANGE_KEY, '1')
-      set({ user, loading: false, mustChangePassword: must })
-    } catch {
-      setToken(null)
-      localStorage.removeItem(MUST_CHANGE_KEY)
-      set({ user: null, loading: false, mustChangePassword: false })
-    }
+    if (loadMePromise) return loadMePromise
+    loadMePromise = (async () => {
+      try {
+        const user = await api<User>('/api/auth/me')
+        const must = !!(user.mustChangePassword || readMustChange())
+        if (user.mustChangePassword) localStorage.setItem(MUST_CHANGE_KEY, '1')
+        set({ user, loading: false, mustChangePassword: must })
+      } catch {
+        setToken(null)
+        localStorage.removeItem(MUST_CHANGE_KEY)
+        set({ user: null, loading: false, mustChangePassword: false })
+      } finally {
+        loadMePromise = null
+      }
+    })()
+    return loadMePromise
   },
 }))
+
+if (typeof window !== 'undefined' && getToken()) {
+  void useAuth.getState().loadMe()
+}
 
 export function markOnboardingDoneLocal() {
   localStorage.setItem(ONBOARD_SKIP_KEY, '1')

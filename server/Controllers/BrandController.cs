@@ -54,16 +54,22 @@ public class BrandController(AppDbContext db) : ControllerBase
         if (input.Mark != null)
             await UpsertAsync(KMark, input.Mark.Trim().Length == 0 ? "ТС" : input.Mark.Trim()[..Math.Min(3, input.Mark.Trim().Length)]);
         if (input.Accent != null)
-            await UpsertAsync(KAccent, input.Accent.Trim());
+        {
+            var accent = input.Accent.Trim();
+            if (accent.Length > 0 && !System.Text.RegularExpressions.Regex.IsMatch(accent, "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$"))
+                return BadRequest(new { message = "Невірний hex-колір акценту (#RGB або #RRGGBB)" });
+            await UpsertAsync(KAccent, accent);
+        }
         if (input.LogoDataUrl != null)
         {
-            // Cap logo data URL ~1.5MB base64
+            // Cap logo data URL ~1.5MB base64; raster images only (no SVG script vectors)
             if (input.LogoDataUrl.Length > 2_000_000)
                 return BadRequest(new { message = "Логотип завеликий (макс ~1.5 МБ)" });
             if (input.LogoDataUrl.Length > 0 &&
-                !input.LogoDataUrl.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase) &&
-                input.LogoDataUrl != "")
-                return BadRequest(new { message = "Логотип має бути data:image/… URL" });
+                !input.LogoDataUrl.StartsWith("data:image/png;", StringComparison.OrdinalIgnoreCase) &&
+                !input.LogoDataUrl.StartsWith("data:image/jpeg;", StringComparison.OrdinalIgnoreCase) &&
+                !input.LogoDataUrl.StartsWith("data:image/webp;", StringComparison.OrdinalIgnoreCase))
+                return BadRequest(new { message = "Логотип має бути PNG, JPEG або WebP data URL" });
             await UpsertAsync(KLogo, input.LogoDataUrl);
         }
         await db.SaveChangesAsync();

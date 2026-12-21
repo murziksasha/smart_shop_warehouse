@@ -1,19 +1,20 @@
-using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using Fido2NetLib;
 using Fido2NetLib.Objects;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using SoftForTorg.Server.Data;
 using SoftForTorg.Server.Domain;
 
 namespace SoftForTorg.Server.Services;
 
 /// <summary>Wave 33: WebAuthn / passkeys via Fido2NetLib.</summary>
-public class WebAuthnService(AppDbContext db, AuthService auth, IConfiguration config, IHttpContextAccessor http)
+public class WebAuthnService(AppDbContext db, AuthService auth, IConfiguration config, IHttpContextAccessor http, IMemoryCache cache)
 {
-    static readonly ConcurrentDictionary<string, CredentialCreateOptions> PendingReg = new();
-    static readonly ConcurrentDictionary<string, AssertionOptions> PendingAssert = new();
+    static readonly TimeSpan ChallengeTtl = TimeSpan.FromMinutes(5);
+    static string RegKey(Guid userId) => $"webauthn:reg:{userId:N}";
+    static string AssertKey(string challenge) => $"webauthn:assert:{challenge}";
 
     Fido2 CreateFido2()
     {
@@ -90,8 +91,7 @@ public class WebAuthnService(AppDbContext db, AuthService auth, IConfiguration c
             },
             AttestationConveyancePreference.None);
 
-        var key = userId.ToString("N");
-        PendingReg[key] = options;
+        cache.Set(RegKey(userId), options, ChallengeTtl);
         // ToJson() encodes challenge/user.id as base64url for browsers
         using var doc = JsonDocument.Parse(options.ToJson());
         return new
@@ -103,18 +103,19 @@ public class WebAuthnService(AppDbContext db, AuthService auth, IConfiguration c
 
     public async Task<object> CompleteRegistrationAsync(Guid userId, JsonElement attestationResponse, string? nickname)
     {
-        var key = userId.ToString("N");
-        if (!PendingReg.TryRemove(key, out var options))
+        var key = RegKey(userId);
+        if (!cache.TryGetValue(key, out CredentialCreateOptions? options) || options is null)
             throw new InvalidOperationException("Немає активного challenge реєстрації");
+        cache.Remove(key);
 
         var fido2 = CreateFido2();
         var attestation = JsonSerializer.Deserialize<AuthenticatorAttestationRawResponse>(attestationResponse.GetRawText())
                           ?? throw new InvalidOperationException("Невірний attestation payload");
 
-        var result = await fido2.MakeNewCredentialAsync(attestation, options, async args =>
+        var result = await fido2.MakeNewCredentialAsync(attestation, options, async (args, ct) =>
         {
             var id = Base64Url.Encode(args.CredentialId);
-            return !await db.WebAuthnCredentials.AnyAsync(c => c.CredentialId == id);
+            return !await db.WebAuthnCredentials.AnyAsync(c => c.CredentialId == id, ct);
         });
 
         if (result.Result is null)
@@ -141,10 +142,12 @@ public class WebAuthnService(AppDbContext db, AuthService auth, IConfiguration c
         List<PublicKeyCredentialDescriptor> allowed;
         if (!string.IsNullOrWhiteSpace(login))
         {
-            var user = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Login == login && u.IsActive);
-            if (user is null) throw new InvalidOperationException("Користувача не знайдено");
-            var creds = await db.WebAuthnCredentials.Where(c => c.UserId == user.Id).ToListAsync();
-            if (creds.Count == 0) throw new InvalidOperationException("Немає passkey для цього користувача");
+            var user = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Login == login.Trim() && u.IsActive);
+            var creds = user is null
+                ? []
+                : await db.WebAuthnCredentials.Where(c => c.UserId == user.Id).ToListAsync();
+            if (creds.Count == 0)
+                throw new InvalidOperationException("Passkey не знайдено або користувача деактивовано");
             allowed = creds.Select(c => new PublicKeyCredentialDescriptor(Base64Url.Decode(c.CredentialId))).ToList();
         }
         else
@@ -156,7 +159,7 @@ public class WebAuthnService(AppDbContext db, AuthService auth, IConfiguration c
         var fido2 = CreateFido2();
         var options = fido2.GetAssertionOptions(allowed, UserVerificationRequirement.Preferred);
         var challengeKey = Base64Url.Encode(options.Challenge);
-        PendingAssert[challengeKey] = options;
+        cache.Set(AssertKey(challengeKey), options, ChallengeTtl);
         using var doc = JsonDocument.Parse(options.ToJson());
         return doc.RootElement.Clone();
     }
@@ -171,28 +174,26 @@ public class WebAuthnService(AppDbContext db, AuthService auth, IConfiguration c
             .FirstOrDefaultAsync(c => c.CredentialId == credId)
             ?? throw new InvalidOperationException("Невідомий passkey");
 
-        // Find matching pending options (by challenge from clientResponse)
+        if (stored.User is null || !stored.User.IsActive)
+            throw new InvalidOperationException("Користувача деактивовано");
+
         AssertionOptions? options = null;
-        foreach (var kv in PendingAssert)
+        var clientJson = Encoding.UTF8.GetString(assertion.Response.ClientDataJson);
+        using (var doc = JsonDocument.Parse(clientJson))
         {
-            options = kv.Value;
-            break;
-        }
-        // Prefer exact challenge match from clientDataJSON
-        try
-        {
-            var clientJson = Encoding.UTF8.GetString(assertion.Response.ClientDataJson);
-            using var doc = JsonDocument.Parse(clientJson);
             if (doc.RootElement.TryGetProperty("challenge", out var ch))
             {
-                var chStr = ch.GetString() ?? "";
-                if (PendingAssert.TryRemove(chStr, out var opt))
-                    options = opt;
+                var chStr = ch.GetString();
+                if (!string.IsNullOrWhiteSpace(chStr))
+                {
+                    var cacheKey = AssertKey(chStr);
+                    if (cache.TryGetValue(cacheKey, out AssertionOptions? opt))
+                    {
+                        cache.Remove(cacheKey);
+                        options = opt;
+                    }
+                }
             }
-        }
-        catch
-        {
-            /* fall through */
         }
 
         if (options is null)
@@ -204,11 +205,11 @@ public class WebAuthnService(AppDbContext db, AuthService auth, IConfiguration c
             assertion,
             options,
             pubKey,
-            stored.SignatureCounter,
-            async args =>
+            (uint)Math.Max(0, stored.SignatureCounter),
+            (args, ct) =>
             {
                 var id = Base64Url.Encode(args.CredentialId);
-                return id == stored.CredentialId && stored.User!.IsActive;
+                return Task.FromResult(id == stored.CredentialId && stored.User.IsActive);
             });
 
         stored.SignatureCounter = result.Counter;

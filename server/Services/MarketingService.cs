@@ -22,14 +22,19 @@ public class MarketingService(AppDbContext db)
         var amount = Math.Round(sale.TotalAmount * pct / 100m, 2, MidpointRounding.AwayFromZero);
         if (amount <= 0) return;
 
-        var partner = await db.Partners.FindAsync(sale.PartnerId.Value);
-        if (partner is null) return;
+        var partnerId = sale.PartnerId.Value;
+        var updated = await db.Partners
+            .Where(p => p.Id == partnerId)
+            .ExecuteUpdateAsync(s => s.SetProperty(p => p.BonusBalance, p => p.BonusBalance + amount));
+        if (updated == 0) return;
 
-        partner.BonusBalance += amount;
+        var tracked = db.ChangeTracker.Entries<Partner>().FirstOrDefault(e => e.Entity.Id == partnerId);
+        if (tracked is not null) await tracked.ReloadAsync();
+
         sale.BonusEarned = amount;
         db.BonusLedgers.Add(new BonusLedger
         {
-            PartnerId = partner.Id,
+            PartnerId = partnerId,
             DocumentId = sale.Id,
             Amount = amount,
             Reason = $"Нарахування {pct}% з {sale.Number}"
@@ -39,16 +44,23 @@ public class MarketingService(AppDbContext db)
     public async Task SpendBonusesAsync(Document sale, decimal amount)
     {
         if (amount <= 0 || !sale.PartnerId.HasValue) return;
-        var partner = await db.Partners.FindAsync(sale.PartnerId.Value)
-            ?? throw new InvalidOperationException("Клієнт не знайдено.");
-        if (partner.BonusBalance < amount)
-            throw new InvalidOperationException("Недостатньо бонусів.");
+        var partnerId = sale.PartnerId.Value;
+        var updated = await db.Partners
+            .Where(p => p.Id == partnerId && p.BonusBalance >= amount)
+            .ExecuteUpdateAsync(s => s.SetProperty(p => p.BonusBalance, p => p.BonusBalance - amount));
+        if (updated == 0)
+        {
+            var exists = await db.Partners.AnyAsync(p => p.Id == partnerId);
+            throw new InvalidOperationException(exists ? "Недостатньо бонусів." : "Клієнт не знайдено.");
+        }
 
-        partner.BonusBalance -= amount;
+        var tracked = db.ChangeTracker.Entries<Partner>().FirstOrDefault(e => e.Entity.Id == partnerId);
+        if (tracked is not null) await tracked.ReloadAsync();
+
         sale.PaidBonus = amount;
         db.BonusLedgers.Add(new BonusLedger
         {
-            PartnerId = partner.Id,
+            PartnerId = partnerId,
             DocumentId = sale.Id,
             Amount = -amount,
             Reason = $"Списання бонусів по {sale.Number}"
@@ -74,24 +86,29 @@ public class MarketingService(AppDbContext db)
 
     public async Task<decimal> RedeemCertificateAsync(string code, decimal amount, Guid documentId)
     {
-        var cert = await db.GiftCertificates.FirstOrDefaultAsync(c => c.Code == code)
+        var cert = await db.GiftCertificates.AsNoTracking().FirstOrDefaultAsync(c => c.Code == code)
             ?? throw new InvalidOperationException("Сертифікат не знайдено.");
         if (cert.Status != GiftCertStatus.Active)
             throw new InvalidOperationException("Сертифікат неактивний.");
         if (cert.ExpiresAt.HasValue && cert.ExpiresAt < DateTime.UtcNow)
         {
-            cert.Status = GiftCertStatus.Expired;
+            await db.GiftCertificates
+                .Where(c => c.Id == cert.Id && c.Status == GiftCertStatus.Active)
+                .ExecuteUpdateAsync(s => s.SetProperty(c => c.Status, GiftCertStatus.Expired));
             throw new InvalidOperationException("Сертифікат прострочено.");
         }
-        if (cert.Balance < amount)
-            throw new InvalidOperationException($"На сертифікаті лише {cert.Balance}.");
 
-        cert.Balance -= amount;
-        if (cert.Balance <= 0)
-        {
-            cert.Balance = 0;
-            cert.Status = GiftCertStatus.Redeemed;
-        }
+        var updated = await db.GiftCertificates
+            .Where(c => c.Id == cert.Id && c.Status == GiftCertStatus.Active && c.Balance >= amount)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(c => c.Balance, c => c.Balance - amount)
+                .SetProperty(c => c.Status, c => c.Balance - amount <= 0 ? GiftCertStatus.Redeemed : GiftCertStatus.Active));
+        if (updated == 0)
+            throw new InvalidOperationException($"На сертифікаті недостатньо коштів (доступно {cert.Balance}).");
+
+        var tracked = db.ChangeTracker.Entries<GiftCertificate>().FirstOrDefault(e => e.Entity.Id == cert.Id);
+        if (tracked is not null) await tracked.ReloadAsync();
+
         return amount;
     }
 
