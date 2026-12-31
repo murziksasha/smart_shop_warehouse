@@ -10,6 +10,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
     public DbSet<Warehouse> Warehouses => Set<Warehouse>();
     public DbSet<Role> Roles => Set<Role>();
     public DbSet<User> Users => Set<User>();
+    public DbSet<WebAuthnCredential> WebAuthnCredentials => Set<WebAuthnCredential>();
     public DbSet<ProductType> ProductTypes => Set<ProductType>();
     public DbSet<Product> Products => Set<Product>();
     public DbSet<WholesaleTier> WholesaleTiers => Set<WholesaleTier>();
@@ -66,6 +67,14 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<WebAuthnCredential>(e =>
+        {
+            e.HasIndex(x => x.CredentialId).IsUnique();
+            e.HasIndex(x => x.UserId);
+            e.Property(x => x.CredentialId).HasMaxLength(512);
+            e.Property(x => x.Nickname).HasMaxLength(128);
+            e.HasOne(x => x.User).WithMany(u => u.WebAuthnCredentials).HasForeignKey(x => x.UserId);
+        });
         modelBuilder.Entity<User>(e =>
         {
             e.HasIndex(x => x.Login).IsUnique();

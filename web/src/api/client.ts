@@ -1,4 +1,5 @@
 const TOKEN_KEY = 'sft_token'
+const DEFAULT_TIMEOUT_MS = 30_000
 
 export function getToken() {
   return localStorage.getItem(TOKEN_KEY)
@@ -11,37 +12,95 @@ export function setToken(token: string | null) {
 
 export class ApiError extends Error {
   status: number
-  constructor(status: number, message: string) {
+  body?: unknown
+  constructor(status: number, message: string, body?: unknown) {
     super(message)
     this.status = status
+    this.body = body
   }
 }
 
-export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const headers = new Headers(init.headers)
-  if (!headers.has('Content-Type') && init.body && !(init.body instanceof FormData)) {
+export type ApiOptions = RequestInit & {
+  /** Skip global 401 redirect (e.g. login). */
+  skipAuthRedirect?: boolean
+  /** Request timeout ms (default 30s). */
+  timeoutMs?: number
+}
+
+/** Listen for forced logout / session invalidation. */
+export type SessionEvent = { type: 'unauthorized' | 'forbidden'; path: string; message: string }
+
+const sessionListeners = new Set<(e: SessionEvent) => void>()
+
+export function onSessionEvent(fn: (e: SessionEvent) => void) {
+  sessionListeners.add(fn)
+  return () => sessionListeners.delete(fn)
+}
+
+function emitSession(e: SessionEvent) {
+  sessionListeners.forEach((fn) => {
+    try {
+      fn(e)
+    } catch {
+      /* ignore */
+    }
+  })
+}
+
+export async function api<T>(path: string, init: ApiOptions = {}): Promise<T> {
+  const { skipAuthRedirect, timeoutMs = DEFAULT_TIMEOUT_MS, ...fetchInit } = init
+  const headers = new Headers(fetchInit.headers)
+  if (!headers.has('Content-Type') && fetchInit.body && !(fetchInit.body instanceof FormData)) {
     headers.set('Content-Type', 'application/json')
   }
   const token = getToken()
   if (token) headers.set('Authorization', `Bearer ${token}`)
 
-  const res = await fetch(path, { ...init, headers })
+  const ctrl = new AbortController()
+  const external = fetchInit.signal
+  if (external) {
+    if (external.aborted) ctrl.abort()
+    else external.addEventListener('abort', () => ctrl.abort(), { once: true })
+  }
+  const timer = window.setTimeout(() => ctrl.abort(), timeoutMs)
+
+  let res: Response
+  try {
+    res = await fetch(path, { ...fetchInit, headers, signal: ctrl.signal })
+  } catch (err) {
+    clearTimeout(timer)
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new ApiError(0, 'Час очікування запиту вичерпано. Перевірте мережу.')
+    }
+    throw new ApiError(0, 'Немає звʼязку з сервером. Перевірте, чи запущено API.')
+  } finally {
+    clearTimeout(timer)
+  }
+
   if (res.status === 401) {
     setToken(null)
-    if (!path.includes('/auth/login')) {
-      window.location.href = '/login'
+    const msg = 'Сесію завершено. Увійдіть знову.'
+    emitSession({ type: 'unauthorized', path, message: msg })
+    if (!skipAuthRedirect && !path.includes('/auth/login')) {
+      const next = encodeURIComponent(window.location.pathname + window.location.search)
+      window.location.href = `/login?next=${next}`
     }
   }
 
   if (!res.ok) {
-    let message = res.statusText
+    let message = res.statusText || `HTTP ${res.status}`
+    let body: unknown
     try {
-      const data = await res.json()
+      body = await res.json()
+      const data = body as { message?: string; title?: string }
       message = data.message || data.title || message
     } catch {
       /* ignore */
     }
-    throw new ApiError(res.status, message)
+    if (res.status === 403) {
+      emitSession({ type: 'forbidden', path, message })
+    }
+    throw new ApiError(res.status, message, body)
   }
 
   if (res.status === 204) return undefined as T
@@ -73,6 +132,8 @@ export type User = {
   roleName: string
   permissions: string[]
   defaultAccountingCenterId?: string
+  mustChangePassword?: boolean
+  twoFactorEnabled?: boolean
 }
 
 export type Product = {
@@ -102,6 +163,9 @@ export type StockRow = {
   avgPurchasePrice: number
   retailPrice: number
   stockValue: number
+  minQty?: number | null
+  maxQty?: number | null
+  isLowStock?: boolean
 }
 
 export type MovementRow = {
@@ -242,4 +306,18 @@ export const DocTypeLabel: Record<number, string> = {
 
 export function money(n: number) {
   return new Intl.NumberFormat('uk-UA', { style: 'currency', currency: 'UAH' }).format(n)
+}
+
+export function formatDateTime(iso: string | Date | undefined | null) {
+  if (!iso) return '—'
+  const d = typeof iso === 'string' ? new Date(iso) : iso
+  if (Number.isNaN(d.getTime())) return '—'
+  return d.toLocaleString('uk-UA')
+}
+
+export function formatDate(iso: string | Date | undefined | null) {
+  if (!iso) return '—'
+  const d = typeof iso === 'string' ? new Date(iso) : iso
+  if (Number.isNaN(d.getTime())) return '—'
+  return d.toLocaleDateString('uk-UA')
 }

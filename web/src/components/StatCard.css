@@ -1,0 +1,57 @@
+.stat-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-height: 6.5rem;
+  transition: border-color 0.15s, background 0.15s, transform 0.05s;
+}
+
+.stat-card.clickable {
+  text-decoration: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+.stat-card.clickable:hover {
+  border-color: var(--primary);
+  background: var(--bg-hover);
+}
+
+.stat-card.clickable:active {
+  transform: scale(0.99);
+}
+
+.stat-card-label {
+  font-size: 0.85rem;
+}
+
+.stat-card-value {
+  font-size: 1.85rem;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+}
+
+.stat-card-footer {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-top: auto;
+}
+
+.stat-card-hint {
+  font-size: 0.85rem;
+}
+
+.stat-card.tone-warning {
+  border-color: rgba(245, 158, 11, 0.4);
+}
+
+.stat-card.tone-success {
+  border-color: rgba(34, 197, 94, 0.35);
+}
+
+.stat-card.tone-danger {
+  border-color: rgba(239, 68, 68, 0.4);
+}

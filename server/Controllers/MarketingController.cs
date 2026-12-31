@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using SoftForTorg.Server.Auth;
 using SoftForTorg.Server.Data;
 using SoftForTorg.Server.Domain;
 using SoftForTorg.Server.Services;
@@ -18,9 +19,11 @@ public record RedeemPreviewRequest(string Code);
 public class MarketingController(AppDbContext db, MarketingService marketing) : ControllerBase
 {
     [HttpGet("promos")]
+    [RequirePermission(Permissions.PartnersView, Permissions.PosUse, Permissions.PartnersEdit)]
     public async Task<ActionResult> Promos() => Ok(await marketing.ListPromosAsync());
 
     [HttpPost("promos")]
+    [RequirePermission(Permissions.PartnersEdit)]
     public async Task<ActionResult> SavePromo([FromBody] PromoInput input)
     {
         var rule = new PromoRule
@@ -38,10 +41,12 @@ public class MarketingController(AppDbContext db, MarketingService marketing) : 
     }
 
     [HttpGet("certificates")]
+    [RequirePermission(Permissions.PartnersView, Permissions.PosUse, Permissions.PartnersEdit)]
     public async Task<ActionResult> Certificates() =>
         Ok(await db.GiftCertificates.OrderByDescending(c => c.CreatedAt).Take(100).ToListAsync());
 
     [HttpPost("certificates")]
+    [RequirePermission(Permissions.PartnersEdit)]
     public async Task<ActionResult> Issue([FromBody] IssueCertRequest req)
     {
         try
@@ -55,6 +60,7 @@ public class MarketingController(AppDbContext db, MarketingService marketing) : 
     }
 
     [HttpGet("certificates/{code}")]
+    [RequirePermission(Permissions.PartnersView, Permissions.PosUse)]
     public async Task<ActionResult> GetCert(string code)
     {
         var c = await db.GiftCertificates.FirstOrDefaultAsync(x => x.Code == code);
@@ -62,6 +68,7 @@ public class MarketingController(AppDbContext db, MarketingService marketing) : 
     }
 
     [HttpGet("partners/{id:guid}/crm")]
+    [RequirePermission(Permissions.PartnersView)]
     public async Task<ActionResult> PartnerCrm(Guid id)
     {
         var partner = await db.Partners.FindAsync(id);

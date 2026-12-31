@@ -36,8 +36,18 @@ public class StockService(AppDbContext db, IConfiguration config)
                 return;
         }
 
+        var pIds = doc.Lines.Select(l => l.ProductId).Distinct().ToList();
+        var serviceIds = pIds.Count == 0
+            ? new HashSet<Guid>()
+            : (await db.Products.AsNoTracking()
+                .Where(p => pIds.Contains(p.Id) && p.IsService)
+                .Select(p => p.Id)
+                .ToListAsync()).ToHashSet();
+
         foreach (var line in doc.Lines.OrderBy(l => l.LineNo))
         {
+            if (serviceIds.Contains(line.ProductId) && doc.Type is not DocumentType.Revaluation)
+                continue;
             switch (doc.Type)
             {
                 case DocumentType.Receipt:
@@ -46,7 +56,7 @@ public class StockService(AppDbContext db, IConfiguration config)
                 case DocumentType.Sale:
                 case DocumentType.WriteOff:
                 case DocumentType.SupplierReturn:
-                    await MoveOutAsync(doc.WarehouseId, doc, line, checkReserved: false);
+                    await MoveOutAsync(doc.WarehouseId, doc, line, checkReserved: true);
                     break;
                 case DocumentType.CustomerReturn:
                     await MoveInAsync(doc.WarehouseId, doc, line,
@@ -73,7 +83,7 @@ public class StockService(AppDbContext db, IConfiguration config)
 
         foreach (var line in doc.Lines.OrderBy(l => l.LineNo))
         {
-            var cost = await MoveOutAsync(doc.WarehouseId, doc, line, checkReserved: false);
+            var cost = await MoveOutAsync(doc.WarehouseId, doc, line, checkReserved: true);
             line.PurchasePrice = cost;
             await MoveInAsync(doc.TargetWarehouseId.Value, doc, line, cost);
         }
@@ -214,7 +224,7 @@ public class StockService(AppDbContext db, IConfiguration config)
                     Quantity = need,
                     DocumentId = doc.Id
                 };
-                var cost = await MoveOutAsync(doc.WarehouseId, doc, fakeLine, checkReserved: false);
+                var cost = await MoveOutAsync(doc.WarehouseId, doc, fakeLine, checkReserved: true);
                 totalCost += cost * need;
             }
 
@@ -334,8 +344,20 @@ public class StockService(AppDbContext db, IConfiguration config)
 
     public async Task<StockBalance> GetOrCreateBalanceAsync(Guid warehouseId, Guid productId)
     {
-        var balance = await db.StockBalances
-            .FirstOrDefaultAsync(b => b.WarehouseId == warehouseId && b.ProductId == productId);
+        StockBalance? balance = null;
+        if (db.Database.CurrentTransaction is not null
+            && db.Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            balance = await db.StockBalances
+                .FromSqlRaw("SELECT * FROM \"StockBalances\" WHERE \"WarehouseId\" = {0} AND \"ProductId\" = {1} FOR UPDATE",
+                    warehouseId, productId)
+                .FirstOrDefaultAsync();
+        }
+        else
+        {
+            balance = await db.StockBalances
+                .FirstOrDefaultAsync(b => b.WarehouseId == warehouseId && b.ProductId == productId);
+        }
         if (balance is not null) return balance;
 
         balance = new StockBalance

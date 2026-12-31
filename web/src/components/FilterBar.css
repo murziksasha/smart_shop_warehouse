@@ -1,0 +1,8 @@
+.filter-bar {
+  align-items: center;
+}
+
+.filter-bar > input[type='search'] {
+  min-width: 200px;
+  flex: 1;
+}

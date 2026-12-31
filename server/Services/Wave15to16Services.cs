@@ -83,14 +83,41 @@ public class HeldReceiptService(AppDbContext db)
         db.HeldReceipts.Remove(h);
         await db.SaveChangesAsync();
     }
+
+    /// <summary>Wave 43: remove all held for user.</summary>
+    public async Task<int> ClearAllAsync(Guid userId)
+    {
+        var list = await db.HeldReceipts.Where(h => h.UserId == userId).ToListAsync();
+        if (list.Count == 0) return 0;
+        db.HeldReceipts.RemoveRange(list);
+        await db.SaveChangesAsync();
+        return list.Count;
+    }
+
+    /// <summary>Wave 48: rename held receipt label.</summary>
+    public async Task<object?> RenameAsync(Guid id, Guid userId, string? label)
+    {
+        var h = await db.HeldReceipts.FirstOrDefaultAsync(x => x.Id == id && x.UserId == userId);
+        if (h is null) return null;
+        if (string.IsNullOrWhiteSpace(label))
+            h.Label = null;
+        else
+        {
+            var t = label.Trim();
+            h.Label = t.Length <= 80 ? t : t[..80];
+        }
+        await db.SaveChangesAsync();
+        return new { h.Id, h.Label, h.ClientKey, h.CreatedAt };
+    }
 }
 
 // ─── Wave 16: cash book + settlements + distribution ───
 
-public class CashBookService(AppDbContext db, AuditService audit)
+public class CashBookService(AppDbContext db, AuditService audit, PeriodService? periods = null)
 {
     public async Task<CashBookEntry> AddAsync(Guid centerId, string kind, decimal amount, string description, Guid userId, Guid? docId = null)
     {
+        if (periods is not null) await periods.EnsureNotClosedAsync(DateTime.UtcNow);
         kind = kind.ToLowerInvariant() switch
         {
             "out" or "expense" or "витрата" => "out",
@@ -128,10 +155,11 @@ public class CashBookService(AppDbContext db, AuditService audit)
     }
 }
 
-public class SettlementService(AppDbContext db, AuditService audit)
+public class SettlementService(AppDbContext db, AuditService audit, PeriodService? periods = null)
 {
     public async Task<PartnerSettlement> CreateAsync(Guid partnerId, decimal amount, string kind, string? comment, Guid userId, Guid? docId = null)
     {
+        if (periods is not null) await periods.EnsureNotClosedAsync(DateTime.UtcNow);
         if (amount <= 0) throw new InvalidOperationException("Сума > 0");
         kind = kind.Contains("supplier", StringComparison.OrdinalIgnoreCase) || kind == "to_supplier"
             ? "to_supplier"

@@ -1,0 +1,59 @@
+.print-preview-backdrop {
+  z-index: var(--z-modal, 200);
+}
+
+.print-preview-card {
+  width: min(520px, 100%);
+  max-height: min(90vh, 720px);
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.print-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.print-preview-body {
+  flex: 1;
+  min-height: 120px;
+  max-height: 50vh;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  padding: 0.75rem;
+}
+
+.print-preview-pre {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.print-preview-html .rcpt table {
+  width: 100%;
+  font-size: 0.9rem;
+}
+
+.print-preview-html .rcpt .r {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.print-preview-html .rcpt .total {
+  margin-top: 0.75rem;
+  font-size: 1.1rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.print-preview-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}

@@ -32,11 +32,17 @@ public class PrintService(AppDbContext db, IConfiguration config)
             ?? throw new InvalidOperationException("Документ не знайдено.");
 
         var company = await db.Companies.FirstAsync();
-        var paid = doc.PaidCash + doc.PaidCard;
+        // Wave 29: white-label brand overrides company name on receipt when set
+        var brandName = await db.AppSettings.AsNoTracking()
+            .Where(s => s.Key == "brand.name")
+            .Select(s => s.Value)
+            .FirstOrDefaultAsync();
+        var shopName = string.IsNullOrWhiteSpace(brandName) ? company.Name : brandName.Trim();
+        var paid = doc.PaidCash + doc.PaidCard + doc.PaidBonus + doc.PaidGiftCert;
         var change = Math.Max(0, paid - doc.TotalAmount);
 
         return new ReceiptPrintModel(
-            company.Name,
+            shopName,
             doc.Number,
             doc.PostedAt ?? doc.DocumentDate,
             doc.CreatedByUser?.DisplayName ?? "",
@@ -68,13 +74,13 @@ public class PrintService(AppDbContext db, IConfiguration config)
         foreach (var l in m.Lines)
         {
             sb.AppendLine(l.Name.Length > 32 ? l.Name[..32] : l.Name);
-            sb.AppendLine($"  {l.Qty:0.###} x {l.Price:0.00} = {l.Amount:0.00}");
+            sb.AppendLine(string.Format(System.Globalization.CultureInfo.InvariantCulture, "  {0:0.###} x {1:0.00} = {2:0.00}", l.Qty, l.Price, l.Amount));
         }
         sb.AppendLine(new string('-', 32));
-        sb.AppendLine($"РАЗОМ: {m.Total:0.00} грн");
-        if (m.PaidCash > 0) sb.AppendLine($"Готівка: {m.PaidCash:0.00}");
-        if (m.PaidCard > 0) sb.AppendLine($"Картка: {m.PaidCard:0.00}");
-        if (m.Change > 0) sb.AppendLine($"Решта: {m.Change:0.00}");
+        sb.AppendLine(string.Format(System.Globalization.CultureInfo.InvariantCulture, "РАЗОМ: {0:0.00} грн", m.Total));
+        if (m.PaidCash > 0) sb.AppendLine(string.Format(System.Globalization.CultureInfo.InvariantCulture, "Готівка: {0:0.00}", m.PaidCash));
+        if (m.PaidCard > 0) sb.AppendLine(string.Format(System.Globalization.CultureInfo.InvariantCulture, "Картка: {0:0.00}", m.PaidCard));
+        if (m.Change > 0) sb.AppendLine(string.Format(System.Globalization.CultureInfo.InvariantCulture, "Решта: {0:0.00}", m.Change));
         sb.AppendLine(new string('-', 32));
         if (!string.IsNullOrEmpty(m.Footer))
             sb.AppendLine(Center(m.Footer, 32));

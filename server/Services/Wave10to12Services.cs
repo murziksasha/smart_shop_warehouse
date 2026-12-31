@@ -346,16 +346,15 @@ public class DiagnosticsService(
 
         var disk = new
         {
-            dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "SoftForTorg"),
-            sqlitePath = config["Database:SqlitePath"],
-            provider = config["Database:Provider"] ?? "Sqlite"
+            provider = config["Database:Provider"] ?? "Sqlite",
+            sqliteConfigured = !string.IsNullOrWhiteSpace(config["Database:SqlitePath"])
         };
 
         return new
         {
             generatedAt = DateTime.UtcNow,
             version = HealthControllerVersion.Current,
-            wave = 13,
+            wave = 53,
             stats,
             disk,
             agent,

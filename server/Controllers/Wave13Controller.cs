@@ -11,7 +11,7 @@ namespace SoftForTorg.Server.Controllers;
 public record MedocExportRequest(List<Guid>? InvoiceIds, string StockForm = "F1");
 public record StockFormRequest(string Form);
 public record StationHeartbeatRequest(string Code, string? UserLogin, string? HostName);
-public record ZplLabelsRequest(List<Guid> ProductIds, int Copies = 1);
+public record ZplLabelsRequest(List<Guid> ProductIds, int Copies = 1, bool DownloadOnly = false);
 
 [ApiController]
 [Authorize]
@@ -84,10 +84,14 @@ public class Wave13Controller(
     [RequirePermission(Permissions.ProductsView)]
     public async Task<ActionResult> LabelsZpl([FromBody] ZplLabelsRequest request)
     {
+        var copies = Math.Clamp(request.Copies <= 0 ? 1 : request.Copies, 1, 20);
         var labels = await print.BuildLabelsAsync(request.ProductIds ?? []);
-        var zplList = labels.Select(l => ZplLabelBuilder.Build(l.Name, l.Barcode, l.Price, l.Article, request.Copies)).ToList();
+        var zplList = labels.Select(l => ZplLabelBuilder.Build(l.Name, l.Barcode, l.Price, l.Article, copies)).ToList();
         var combined = string.Join("\n", zplList);
-        var payload = new { type = "zpl", texts = zplList, zpl = combined, labels };
+        var payload = new { type = "zpl", texts = zplList, zpl = combined, labels, copies };
+
+        if (request.DownloadOnly)
+            return Ok(new { sentToAgent = false, agentStatus = "download", zpl = combined, count = zplList.Count, copies });
 
         var sent = false;
         var status = "not_sent";
@@ -105,6 +109,6 @@ public class Wave13Controller(
             status = "agent_offline";
         }
 
-        return Ok(new { sentToAgent = sent, agentStatus = status, zpl = combined, count = zplList.Count });
+        return Ok(new { sentToAgent = sent, agentStatus = status, zpl = combined, count = zplList.Count, copies });
     }
 }

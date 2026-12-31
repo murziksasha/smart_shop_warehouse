@@ -1,0 +1,42 @@
+.inline-cell {
+  display: block;
+  width: 100%;
+  text-align: inherit;
+  background: transparent;
+  border: 1px dashed transparent;
+  border-radius: 6px;
+  padding: 0.2rem 0.35rem;
+  color: inherit;
+  font: inherit;
+  cursor: text;
+  min-height: 1.6rem;
+}
+
+.inline-cell:hover:not(.disabled) {
+  border-color: var(--border);
+  background: var(--bg-hover);
+}
+
+.inline-cell.disabled {
+  cursor: default;
+}
+
+.inline-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.inline-edit input,
+.inline-edit select {
+  width: 100%;
+  min-width: 4rem;
+  padding: 0.25rem 0.4rem;
+  font-size: 0.9rem;
+}
+
+.inline-err {
+  font-size: 0.7rem;
+  color: var(--danger);
+}

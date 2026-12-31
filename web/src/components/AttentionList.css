@@ -1,0 +1,9 @@
+.attention-panel.compact {
+  padding: 0.75rem 1rem;
+}
+
+.attention-empty {
+  padding: 0.85rem 1rem;
+  text-align: center;
+  font-size: 0.9rem;
+}
